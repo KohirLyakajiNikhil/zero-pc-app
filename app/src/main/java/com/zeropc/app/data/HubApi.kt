@@ -32,6 +32,7 @@ data class HubConfig(
     val hasGeminiKey: Boolean = false,
     val hasGroqKey: Boolean = false,
     val hasPollinationsKey: Boolean = false,
+    val hasKiloKey: Boolean = false,
 )
 
 data class ModelHealth(val ok: Boolean, val ms: Int, val error: String)
@@ -82,6 +83,7 @@ data class UpdateInfo(
     val latestVersionName: String,
     val updateAvailable: Boolean,
     val downloadUrl: String,
+    val releaseNotes: String = "",
     val size: Long,
     val publishedAt: String,
     val htmlUrl: String,
@@ -90,11 +92,20 @@ data class UpdateInfo(
 
 data class ChatTurn(val role: String, val content: String)
 
+data class AgentStep(
+    val tool: String,
+    val ok: Boolean,
+    val summary: String,
+    val args: String,
+)
+
 data class ChatResult(
     val model: String,
     val content: String,
     val reasoning: String,
     val finishReason: String,
+    val agent: Boolean = false,
+    val steps: List<AgentStep> = emptyList(),
 )
 
 data class RunInfo(
@@ -146,6 +157,9 @@ data class WebsiteGenResult(
     val html: String,
     val model: String,
     val finishReason: String,
+    val continuations: Int = 0,
+    val complete: Boolean = true,
+    val chars: Int = 0,
 )
 
 data class WebsiteDeployResult(
@@ -253,6 +267,7 @@ class HubClient {
             hasGeminiKey = o.optBoolean("has_gemini_key", false),
             hasGroqKey = o.optBoolean("has_groq_key", false),
             hasPollinationsKey = o.optBoolean("has_pollinations_key", false),
+            hasKiloKey = o.optBoolean("has_kilo_key", false),
         )
     }
 
@@ -265,6 +280,7 @@ class HubClient {
         geminiApiKey: String? = null,
         groqApiKey: String? = null,
         pollinationsApiKey: String? = null,
+        kiloApiKey: String? = null,
     ): ConfigSaveResult = withContext(Dispatchers.IO) {
         val body = JSONObject()
         if (!githubToken.isNullOrBlank()) body.put("github_token", githubToken.trim())
@@ -274,6 +290,7 @@ class HubClient {
         if (!geminiApiKey.isNullOrBlank()) body.put("gemini_api_key", geminiApiKey.trim())
         if (!groqApiKey.isNullOrBlank()) body.put("groq_api_key", groqApiKey.trim())
         if (!pollinationsApiKey.isNullOrBlank()) body.put("pollinations_api_key", pollinationsApiKey.trim())
+        if (!kiloApiKey.isNullOrBlank()) body.put("kilo_api_key", kiloApiKey.trim())
         val o = execute("POST", "${base(baseUrl)}/api/config", body)
         ConfigSaveResult(
             ok = o.optBoolean("ok", true),
@@ -383,11 +400,31 @@ class HubClient {
             latestVersionName = o.str("latest_version_name"),
             updateAvailable = o.optBoolean("update_available", false),
             downloadUrl = o.str("download_url"),
+            releaseNotes = o.str("release_notes"),
             size = o.optLong("size", 0L),
             publishedAt = o.str("published_at"),
             htmlUrl = o.str("html_url"),
             error = o.str("error"),
         )
+    }
+
+    private fun parseSteps(o: JSONObject?): List<AgentStep> {
+        val arr = o?.optJSONArray("steps") ?: return emptyList()
+        val out = ArrayList<AgentStep>(arr.length())
+        for (i in 0 until arr.length()) {
+            val s = arr.optJSONObject(i) ?: continue
+            val tool = s.str("tool")
+            if (tool.isEmpty()) continue
+            out.add(
+                AgentStep(
+                    tool = tool,
+                    ok = s.optBoolean("ok", true),
+                    summary = s.str("summary"),
+                    args = s.str("args"),
+                )
+            )
+        }
+        return out
     }
 
     suspend fun chat(
@@ -396,6 +433,7 @@ class HubClient {
         messages: List<ChatTurn>,
         temperature: Double = 0.7,
         maxTokens: Int = 2048,
+        agent: Boolean = true,
     ): ChatResult = withContext(Dispatchers.IO) {
         val body = JSONObject().apply {
             put("model", model)
@@ -409,6 +447,7 @@ class HubClient {
             })
             put("temperature", temperature)
             put("max_tokens", maxTokens)
+            put("agent", agent)
         }
         val o = execute("POST", "${base(baseUrl)}/api/chat", body)
         ChatResult(
@@ -416,6 +455,8 @@ class HubClient {
             content = o.str("content"),
             reasoning = o.str("reasoning"),
             finishReason = o.str("finish_reason"),
+            agent = o.optBoolean("agent", agent),
+            steps = parseSteps(o),
         )
     }
 
@@ -493,19 +534,33 @@ class HubClient {
         prompt: String,
         model: String,
         currentHtml: String?,
-        maxTokens: Int = 4096,
+        history: List<ChatTurn> = emptyList(),
+        maxTokens: Int = 8192,
     ): WebsiteGenResult = withContext(Dispatchers.IO) {
         val body = JSONObject().apply {
             put("prompt", prompt)
             put("model", model)
             put("max_tokens", maxTokens)
             if (!currentHtml.isNullOrBlank()) put("current_html", currentHtml)
+            if (history.isNotEmpty()) {
+                put("history", JSONArray().apply {
+                    history.forEach { m ->
+                        put(JSONObject().apply {
+                            put("role", m.role)
+                            put("content", m.content)
+                        })
+                    }
+                })
+            }
         }
         val o = execute("POST", "${base(baseUrl)}/api/website/generate", body)
         WebsiteGenResult(
             html = o.str("html"),
             model = o.str("model").ifEmpty { model },
             finishReason = o.str("finish_reason"),
+            continuations = o.optInt("continuations", 0),
+            complete = o.optBoolean("complete", true),
+            chars = o.optInt("chars", 0),
         )
     }
 

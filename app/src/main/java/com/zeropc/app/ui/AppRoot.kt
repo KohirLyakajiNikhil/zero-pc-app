@@ -89,6 +89,7 @@ fun AppRoot(vm: AppViewModel) {
     val actionBusy by vm.actionBusy.collectAsStateWithLifecycle()
     val studioPrompt by vm.studioPrompt.collectAsStateWithLifecycle()
     val studioHtml by vm.studioHtml.collectAsStateWithLifecycle()
+    val studioHistory by vm.studioHistory.collectAsStateWithLifecycle()
     val studioBusy by vm.studioBusy.collectAsStateWithLifecycle()
     val studioMessage by vm.studioMessage.collectAsStateWithLifecycle()
     val studioMessageError by vm.studioMessageError.collectAsStateWithLifecycle()
@@ -171,6 +172,7 @@ fun AppRoot(vm: AppViewModel) {
                             showAllModels = showAllModels,
                             messages = messages,
                             chatBusy = chatBusy,
+                            onOpenUrl = openUrl,
                         )
                         1 -> BuildScreen(
                             vm = vm,
@@ -191,6 +193,7 @@ fun AppRoot(vm: AppViewModel) {
                             showAllModels = showAllModels,
                             prompt = studioPrompt,
                             html = studioHtml,
+                            history = studioHistory,
                             busy = studioBusy,
                             message = studioMessage,
                             messageError = studioMessageError,

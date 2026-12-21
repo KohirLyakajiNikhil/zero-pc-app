@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -69,6 +70,7 @@ fun SettingsScreen(
     var gemInput by remember { mutableStateOf("") }
     var groqInput by remember { mutableStateOf("") }
     var pollInput by remember { mutableStateOf("") }
+    var kiloInput by remember { mutableStateOf("") }
     var modelInput by rememberSaveable(config?.defaultModel ?: "") {
         mutableStateOf(config?.defaultModel ?: "")
     }
@@ -203,6 +205,34 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
+            if (info != null && info.releaseNotes.isNotBlank() && info.latestVersionCode > 0) {
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = hc.primary.copy(alpha = 0.07f),
+                    border = BorderStroke(1.dp, hc.primary.copy(alpha = 0.22f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                        Text(
+                            text = "WHAT'S NEW IN v${info.latestVersionName.ifEmpty { info.latestVersionCode.toString() }}",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp,
+                            color = hc.primary,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 300.dp)
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            MarkdownText(info.releaseNotes)
+                        }
+                    }
+                }
+            }
             if (updateMessage.isNotBlank()) {
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -247,6 +277,19 @@ fun SettingsScreen(
                 StatusPill(
                     text = "Groq " + if (config?.hasGroqKey == true) "✓" else "off",
                     color = if (config?.hasGroqKey == true) SuccessColor else hc.onSurfaceVariant,
+                    showDot = false,
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatusPill(
+                    text = "Kilo " + if (config?.hasKiloKey == true) "✓ key" else "keyless",
+                    color = SuccessColor,
+                    showDot = false,
+                )
+                StatusPill(
+                    text = "Free.ai keyless",
+                    color = SuccessColor,
                     showDot = false,
                 )
             }
@@ -392,6 +435,28 @@ fun SettingsScreen(
             )
             Spacer(Modifier.height(12.dp))
             OutlinedTextField(
+                value = kiloInput,
+                onValueChange = { kiloInput = it },
+                placeholder = { Text("Kilo Gateway key (optional — keyless works too)", fontSize = 13.sp) },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = hc.primary,
+                    unfocusedBorderColor = hc.outlineVariant,
+                    focusedContainerColor = hc.surface.copy(alpha = 0.4f),
+                    unfocusedContainerColor = hc.surface.copy(alpha = 0.4f),
+                ),
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Kilo Gateway (ai-gateway.kilo.ai) and Free.ai work with no key at all — the hub pings their free models automatically. An optional Kilo key raises rate limits and unlocks more models.",
+                style = MaterialTheme.typography.bodySmall,
+                color = hc.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
                 value = modelInput,
                 onValueChange = { modelInput = it },
                 placeholder = { Text("nvidia/nemotron-3.5-super-vl-120b-a12b", fontSize = 13.5.sp) },
@@ -421,6 +486,7 @@ fun SettingsScreen(
                     val gm = gemInput
                     val gq = groqInput
                     val pl = pollInput
+                    val kl = kiloInput
                     val dm = modelInput
                     ghInput = ""
                     nvInput = ""
@@ -428,7 +494,8 @@ fun SettingsScreen(
                     gemInput = ""
                     groqInput = ""
                     pollInput = ""
-                    vm.saveConfig(gh, nv, dm, orKey, gm, gq, pl)
+                    kiloInput = ""
+                    vm.saveConfig(gh, nv, dm, orKey, gm, gq, pl, kl)
                 },
                 enabled = online && !configSaving,
                 loading = configSaving,
@@ -575,7 +642,7 @@ fun SettingsScreen(
             }
             Spacer(Modifier.height(10.dp))
             Text(
-                text = "Your pocket command center for a headless cloud setup: the tiny GCP VM only runs Tailscale and the Zero-PC hub. NVIDIA Build and optional free providers (OpenRouter, Gemini, Groq, Pollinations) handle AI inference, GitHub Actions builds the Android APKs, and the VM serves your website at /site/.",
+                text = "Your pocket command center for a headless cloud setup: the tiny GCP VM only runs Tailscale and the Zero-PC hub. NVIDIA Build plus keyless free models (Kilo Gateway, Free.ai) and optional free providers (OpenRouter, Gemini, Groq, Pollinations) handle AI inference, GitHub Actions builds the Android APKs, and the VM serves your website at /site/. In Chat the hub's built-in agent can inspect your GitHub repos and VM, commit code, trigger builds and hand you APK links.",
                 style = MaterialTheme.typography.bodySmall,
                 color = hc.onSurfaceVariant,
             )

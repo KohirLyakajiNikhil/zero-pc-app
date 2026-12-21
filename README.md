@@ -2,10 +2,14 @@
 
 A modern Jetpack Compose companion app for the Zero-PC headless cloud setup. Everything the web hub does, in a native Android app:
 
-- **Chat** - talks to the hub's live model catalog (`/api/models`, `/api/chat`), with NVIDIA Build plus optional free providers (OpenRouter, Gemini, Groq, Pollinations), a searchable model picker with ping-based health sorting, multi-turn history saved on-device, collapsible reasoning panels and markdown/code rendering with copy buttons.
+- **Chat** - talks to the hub's live model catalog (`/api/models`, `/api/chat`). The hub runs a **GitHub + VM dev agent** with tools to check VM/GitHub status, list/read files, list commits, commit or delete files on `main`, trigger Android/web workflows and check builds/releases. Assistant bubbles show every action taken (pass/fail), tappable link chips (APK links open in your browser) and the final answer. Models include NVIDIA Build, keyless **Kilo Gateway** (`kilo/...` free models) and **Free.ai** (`freeai/auto`, `auto-coding`, `auto-reasoning`), plus optional keyed providers (OpenRouter, Gemini, Groq, Pollinations). Searchable model picker with ping-based health sorting, multi-turn history saved on-device, collapsible reasoning panels and markdown/code rendering with copy buttons.
 - **Build** - triggers GitHub Actions through the hub (`build-apk`, `deploy-web`, `build-controller`), polls run status live, and downloads APKs from the `latest-dev` release.
-- **Studio** - AI website generator with built-in WebView preview, HTML editor, and one-tap Deploy Live (writes `/site/` on the VM and commits `web-dashboard` on GitHub).
-- **Settings** - hub URL (default `http://100.119.54.34:8000`), GitHub PAT, NVIDIA + free-provider API keys, default model, model health ping/refresh, app updates, theme (System / Light / Dark), chat history controls.
+- **Studio** - conversational AI website builder: describe a site, then keep chatting to refine it (each message sends the current HTML + thread to the hub). Built-in WebView preview, HTML editor, **Start fresh** for a new site, **Load current** from the live `/site/`, and one-tap Deploy Live (writes `/site/` on the VM and commits `web-dashboard` on GitHub). Generation auto-continues on truncation and the hub rejects incomplete HTML.
+- **Settings** - hub URL (default `http://100.119.54.34:8000`), GitHub PAT, NVIDIA + optional Kilo/free-provider API keys, default model, model health ping/refresh, app updates with **release notes ("What's new")** shown before downloading, theme (System / Light / Dark), chat history controls.
+
+## Release notes
+
+Every released version has a section in [`CHANGELOG.md`](CHANGELOG.md). CI (`build.yml`) reads the matching section for the `versionName` in `app/build.gradle.kts` and writes it into the `latest-dev` GitHub release body between `<!-- release-notes -->` markers. The hub parses that into `release_notes` on `/api/app/update`, and Settings → App updates renders it under the download button. Bump `versionCode`/`versionName`, add the new `CHANGELOG.md` section, push to `main`.
 
 ## Requirements
 

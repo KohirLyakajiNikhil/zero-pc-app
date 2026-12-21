@@ -31,6 +31,35 @@ jobs:
           echo "name=$VN" >> "$GITHUB_OUTPUT"
           echo "Building Zero-PC Controller v$VN (versionCode $VC)"
 
+      - name: Read release notes from CHANGELOG.md
+        id: notes
+        env:
+          APP_VERSION: ${{ steps.appver.outputs.name }}
+        run: |
+          NOTES=$(python3 - "$APP_VERSION" <<'PY'
+          import re, sys
+          version = sys.argv[1]
+          try:
+              text = open("CHANGELOG.md", encoding="utf-8").read()
+          except OSError:
+              text = ""
+          pattern = r"^## \[?" + re.escape(version) + r"\]?(?:\s|$).*?$\n(.*?)(?=^## |\Z)"
+          match = re.search(pattern, text, flags=re.M | re.S)
+          print(match.group(1).strip() if match else "")
+          PY
+          )
+          if [ -z "$(printf '%s' "$NOTES" | tr -d '[:space:]')" ]; then
+            echo "::warning::No CHANGELOG.md section found for v$APP_VERSION; using a generic release note."
+            NOTES="Maintenance and reliability improvements for v$APP_VERSION."
+          fi
+          {
+            echo "body<<__CHANGELOG_EOF__"
+            printf '%s\n' "$NOTES"
+            echo "__CHANGELOG_EOF__"
+          } >> "$GITHUB_OUTPUT"
+          echo "Release notes for v$APP_VERSION:"
+          printf '%s\n' "$NOTES"
+
       - name: Decode release keystore
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -69,8 +98,14 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-dev
-          name: Zero-PC Controller — Latest Dev
+          name: Zero-PC Controller v${{ steps.appver.outputs.name }} (build ${{ steps.appver.outputs.code }})
           body: |
+            <!-- release-notes -->
+            ## What's new in v${{ steps.appver.outputs.name }}
+
+            ${{ steps.notes.outputs.body }}
+            <!-- /release-notes -->
+
             Automated build from ${{ github.sha }}
             version_code: ${{ steps.appver.outputs.code }}
             version_name: ${{ steps.appver.outputs.name }}

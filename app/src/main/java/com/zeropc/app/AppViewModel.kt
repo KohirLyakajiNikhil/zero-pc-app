@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.zeropc.app.data.AgentStep
 import com.zeropc.app.data.ChatTurn
 import com.zeropc.app.data.GithubStatus
 import com.zeropc.app.data.HubClient
@@ -40,6 +41,16 @@ data class ChatMessage(
     val model: String = "",
     val finishReason: String = "",
     val error: Boolean = false,
+    val steps: List<AgentStep> = emptyList(),
+)
+
+data class StudioTurn(
+    val id: String,
+    val role: String,
+    val content: String,
+    val error: Boolean = false,
+    val model: String = "",
+    val chars: Int = 0,
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -84,6 +95,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     val studioPrompt = MutableStateFlow("")
     val studioHtml = MutableStateFlow("")
+    val studioHistory = MutableStateFlow<List<StudioTurn>>(emptyList())
     val studioBusy = MutableStateFlow("")
     val studioMessage = MutableStateFlow("")
     val studioMessageError = MutableStateFlow(false)
@@ -103,6 +115,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             else -> @Suppress("DEPRECATION") pi.versionCode.toLong()
         }
         messages.value = loadMessages()
+        studioHtml.value = prefs.getString(KEY_STUDIO_HTML, "").orEmpty()
+        studioHistory.value = loadStudioHistory()
         refreshAll()
     }
 
@@ -218,6 +232,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         geminiApiKey: String = "",
         groqApiKey: String = "",
         pollinationsApiKey: String = "",
+        kiloApiKey: String = "",
     ) {
         if (configSaving.value) return
         val gt = githubToken.trim()
@@ -227,7 +242,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val gmk = geminiApiKey.trim()
         val grqk = groqApiKey.trim()
         val plk = pollinationsApiKey.trim()
-        if (gt.isEmpty() && nk.isEmpty() && dm.isEmpty() && ork.isEmpty() && gmk.isEmpty() && grqk.isEmpty() && plk.isEmpty()) {
+        val klk = kiloApiKey.trim()
+        if (gt.isEmpty() && nk.isEmpty() && dm.isEmpty() && ork.isEmpty() && gmk.isEmpty() && grqk.isEmpty() && plk.isEmpty() && klk.isEmpty()) {
             configMessage.value = "Nothing to save — fill at least one field."
             configMessageError.value = true
             return
@@ -246,6 +262,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     geminiApiKey = gmk.takeIf { it.isNotEmpty() },
                     groqApiKey = grqk.takeIf { it.isNotEmpty() },
                     pollinationsApiKey = plk.takeIf { it.isNotEmpty() },
+                    kiloApiKey = klk.takeIf { it.isNotEmpty() },
                 )
                 val sb = StringBuilder("Saved to hub .env.")
                 if (r.githubLogin.isNotEmpty()) sb.append(" GitHub login: ${r.githubLogin}.")
@@ -258,7 +275,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     selectedModel.value = dm
                     prefs.edit().putString(KEY_MODEL, dm).apply()
                 }
-                if (nk.isNotEmpty() || ork.isNotEmpty() || gmk.isNotEmpty() || grqk.isNotEmpty() || plk.isNotEmpty()) {
+                if (nk.isNotEmpty() || ork.isNotEmpty() || gmk.isNotEmpty() || grqk.isNotEmpty() || plk.isNotEmpty() || klk.isNotEmpty()) {
                     loadModelsInternal(true)
                 } else {
                     pickValidModel()
@@ -439,6 +456,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     reasoning = r.reasoning,
                     model = r.model.ifEmpty { model },
                     finishReason = r.finishReason,
+                    steps = r.steps,
                 )
                 messages.value = messages.value + reply
             } catch (e: Exception) {
@@ -473,6 +491,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     put("model", m.model)
                     put("finishReason", m.finishReason)
                     put("error", m.error)
+                    put("steps", JSONArray().apply {
+                        m.steps.forEach { s ->
+                            put(JSONObject().apply {
+                                put("tool", s.tool)
+                                put("ok", s.ok)
+                                put("summary", s.summary)
+                                put("args", s.args)
+                            })
+                        }
+                    })
                 })
             }
             prefs.edit().putString(KEY_MESSAGES, arr.toString()).apply()
@@ -489,6 +517,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val o = arr.optJSONObject(i) ?: continue
                 val role = o.optString("role", "")
                 if (role != "user" && role != "assistant") continue
+                val steps = ArrayList<AgentStep>()
+                val sarr = o.optJSONArray("steps")
+                if (sarr != null) {
+                    for (j in 0 until sarr.length()) {
+                        val s = sarr.optJSONObject(j) ?: continue
+                        val tool = s.optString("tool", "")
+                        if (tool.isEmpty()) continue
+                        steps.add(
+                            AgentStep(
+                                tool = tool,
+                                ok = s.optBoolean("ok", true),
+                                summary = s.optString("summary", ""),
+                                args = s.optString("args", ""),
+                            )
+                        )
+                    }
+                }
                 out.add(
                     ChatMessage(
                         id = o.optString("id", UUID.randomUUID().toString()),
@@ -498,6 +543,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         model = o.optString("model", ""),
                         finishReason = o.optString("finishReason", ""),
                         error = o.optBoolean("error", false),
+                        steps = steps,
                     )
                 )
             }
@@ -571,10 +617,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         studioHtml.value = html
     }
 
+    /** Start a brand-new website: clears the refined page and the Studio chat. */
+    fun newStudioSite() {
+        if (studioBusy.value.isNotEmpty()) return
+        studioHtml.value = ""
+        studioHistory.value = emptyList()
+        studioMessage.value = "New website started — describe what you want to build."
+        studioMessageError.value = false
+        persistStudio()
+    }
+
     fun generateSite() {
         val prompt = studioPrompt.value.trim()
         if (prompt.isEmpty()) {
-            studioMessage.value = "Describe the website you want first."
+            studioMessage.value = "Describe the website or the change you want first."
             studioMessageError.value = true
             return
         }
@@ -585,21 +641,67 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             studioMessageError.value = true
             return
         }
+        val currentHtml = studioHtml.value.takeIf { it.isNotBlank() }
+        val isFirst = currentHtml == null
+        val priorHistory = studioHistory.value
+            .filter { !it.error && it.content.isNotBlank() }
+            .map { ChatTurn(it.role, it.content) }
+
+        // Show the user's message in the thread right away.
+        studioHistory.value = studioHistory.value + StudioTurn(
+            id = UUID.randomUUID().toString(),
+            role = "user",
+            content = prompt,
+        )
+        studioPrompt.value = ""
         studioBusy.value = "generate"
-        studioMessage.value = "Asking $model to design your site… this can take up to ~2 minutes."
+        studioMessage.value = if (isFirst) {
+            "Asking $model to design your site… this can take 20–90 seconds."
+        } else {
+            "Asking $model to refine your site… it returns the complete updated page."
+        }
         studioMessageError.value = false
         viewModelScope.launch {
             try {
-                val current = studioHtml.value.takeIf { it.isNotBlank() }
-                val r = api.generateWebsite(hubUrl.value, prompt, model, current)
+                val r = api.generateWebsite(
+                    baseUrl = hubUrl.value,
+                    prompt = prompt,
+                    model = model,
+                    currentHtml = currentHtml,
+                    history = priorHistory,
+                    maxTokens = 8192,
+                )
                 studioHtml.value = r.html
-                studioMessage.value = "Generated ${r.html.length} characters with ${r.model}. Preview it, tweak it, then Deploy Live."
+                studioMessage.value = "Generated ${r.html.length} characters with ${r.model}" +
+                    (if (r.continuations > 0) " (auto-completed after truncation)" else "") +
+                    " — complete HTML ready to preview, refine or deploy."
                 studioMessageError.value = false
+                val note = buildString {
+                    if (isFirst) append("Generated the complete page") else append("Updated the page")
+                    append(" (${r.html.length} characters)")
+                    if (r.continuations > 0) append(" · auto-completed after truncation")
+                    append(".")
+                }
+                studioHistory.value = studioHistory.value + StudioTurn(
+                    id = UUID.randomUUID().toString(),
+                    role = "assistant",
+                    content = note,
+                    model = r.model,
+                    chars = r.html.length,
+                )
             } catch (e: Exception) {
-                studioMessage.value = e.message ?: "Generation failed"
+                val msg = e.message ?: "Generation failed"
+                studioMessage.value = msg
                 studioMessageError.value = true
+                studioHistory.value = studioHistory.value + StudioTurn(
+                    id = UUID.randomUUID().toString(),
+                    role = "assistant",
+                    content = msg,
+                    error = true,
+                )
             } finally {
                 studioBusy.value = ""
+                persistStudio()
             }
         }
     }
@@ -617,8 +719,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     studioMessageError.value = true
                 } else {
                     studioHtml.value = html
-                    studioMessage.value = "Loaded current live page (${html.length} characters)."
+                    studioHistory.value = listOf(
+                        StudioTurn(
+                            id = UUID.randomUUID().toString(),
+                            role = "assistant",
+                            content = "Loaded the current live page (${html.length} characters). Ask for any change to refine it.",
+                            chars = html.length,
+                        )
+                    )
+                    studioMessage.value = "Loaded current live page (${html.length} characters). Send a message to refine it."
                     studioMessageError.value = false
+                    persistStudio()
                 }
             } catch (e: Exception) {
                 studioMessage.value = e.message ?: "Could not load current site"
@@ -653,6 +764,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         r.githubError.ifEmpty { "unknown error" }
                     studioMessageError.value = true
                 }
+                persistStudio()
                 refreshStatus(silent = true)
             } catch (e: Exception) {
                 studioMessage.value = e.message ?: "Deploy failed"
@@ -660,6 +772,53 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 studioBusy.value = ""
             }
+        }
+    }
+
+    private fun persistStudio() {
+        try {
+            val arr = JSONArray()
+            studioHistory.value.takeLast(40).forEach { t ->
+                arr.put(JSONObject().apply {
+                    put("id", t.id)
+                    put("role", t.role)
+                    put("content", t.content)
+                    put("error", t.error)
+                    put("model", t.model)
+                    put("chars", t.chars)
+                })
+            }
+            prefs.edit()
+                .putString(KEY_STUDIO_HTML, studioHtml.value)
+                .putString(KEY_STUDIO_HISTORY, arr.toString())
+                .apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun loadStudioHistory(): List<StudioTurn> {
+        val raw = prefs.getString(KEY_STUDIO_HISTORY, null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            val out = ArrayList<StudioTurn>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val role = o.optString("role", "")
+                if (role != "user" && role != "assistant") continue
+                out.add(
+                    StudioTurn(
+                        id = o.optString("id", UUID.randomUUID().toString()),
+                        role = role,
+                        content = o.optString("content", ""),
+                        error = o.optBoolean("error", false),
+                        model = o.optString("model", ""),
+                        chars = o.optInt("chars", 0),
+                    )
+                )
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
         }
     }
 
@@ -679,5 +838,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private const val KEY_SHOW_ALL = "show_all_models"
         private const val KEY_THEME = "theme_mode"
         private const val KEY_MESSAGES = "chat_messages"
+        private const val KEY_STUDIO_HTML = "studio_html"
+        private const val KEY_STUDIO_HISTORY = "studio_history"
     }
 }

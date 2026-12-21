@@ -19,8 +19,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -48,10 +51,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.zeropc.app.AppViewModel
+import com.zeropc.app.StudioTurn
 import com.zeropc.app.data.ModelsInfo
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -65,6 +71,7 @@ fun StudioScreen(
     showAllModels: Boolean,
     prompt: String,
     html: String,
+    history: List<StudioTurn>,
     busy: String,
     message: String,
     messageError: Boolean,
@@ -72,6 +79,8 @@ fun StudioScreen(
 ) {
     var viewMode by rememberSaveable { mutableStateOf(0) }
     var showModelSheet by remember { mutableStateOf(false) }
+    val hasHtml = html.isNotBlank()
+    val canGenerate = busy.isEmpty() && prompt.isNotBlank() && selectedModel.isNotEmpty()
 
     Column(
         modifier = Modifier
@@ -83,31 +92,120 @@ fun StudioScreen(
     ) {
         ScreenTitle(
             title = "Website Studio",
-            subtitle = "Describe a site, let NVIDIA generate it, preview & edit it, then ship it live.",
+            subtitle = "Chat with AI to design or refine a single-file site, preview & edit it, then ship it live.",
         )
 
-        // Prompt card
+        // Chat + prompt card
         GlassCard(Modifier.fillMaxWidth()) {
-            Text(
-                text = "PROMPT",
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "WEBSITE CHAT",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.weight(1f))
+                if (history.isNotEmpty() || hasHtml) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.08f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable(enabled = busy.isEmpty()) { vm.newStudioSite() },
+                    ) {
+                        Text(
+                            text = "Start fresh",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
             Spacer(Modifier.height(8.dp))
+            Surface(
+                onClick = { showModelSheet = true },
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        text = selectedModel.ifEmpty { "Pick a model" },
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            if (history.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Describe the website you want. After it's generated, keep messaging to refine it — every update returns the complete page and builds on the current one.",
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            } else {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    history.takeLast(8).forEach { turn ->
+                        StudioTurnBubble(turn)
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
             OutlinedTextField(
                 value = prompt,
                 onValueChange = { vm.updateStudioPrompt(it) },
                 placeholder = {
                     Text(
-                        "Describe the website you want… e.g. 'A dark portfolio for a photographer with a gallery grid and a contact section'",
+                        text = if (hasHtml) {
+                            "Ask for a change… e.g. 'Make the hero darker and add a pricing section'"
+                        } else {
+                            "Describe the website you want… e.g. 'A dark portfolio for a photographer with a gallery grid and a contact section'"
+                        },
                         fontSize = 13.5.sp,
                     )
                 },
-                minLines = 3,
+                minLines = 2,
                 maxLines = 6,
                 shape = RoundedCornerShape(16.dp),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { if (canGenerate) vm.generateSite() }),
                 modifier = Modifier.fillMaxWidth(),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = MaterialTheme.colorScheme.primary,
@@ -117,59 +215,15 @@ fun StudioScreen(
                 ),
             )
             Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Surface(
-                    onClick = { showModelSheet = true },
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Spacer(Modifier.width(7.dp))
-                        Text(
-                            text = selectedModel.ifEmpty { "Pick a model" },
-                            color = MaterialTheme.colorScheme.primary,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Icon(
-                            Icons.Rounded.ExpandMore,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-                if (html.isNotBlank()) {
-                    Spacer(Modifier.width(8.dp))
-                    StatusPill(
-                        text = "Start fresh",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        showDot = false,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .clickable { vm.updateStudioHtml("") },
-                    )
-                }
-            }
-            Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 GradientButton(
-                    text = if (busy == "generate") "Generating…" else "Generate",
+                    text = when {
+                        busy == "generate" -> "Working…"
+                        hasHtml -> "Send update"
+                        else -> "Generate site"
+                    },
                     onClick = { vm.generateSite() },
-                    enabled = busy.isEmpty(),
+                    enabled = canGenerate,
                     loading = busy == "generate",
                     icon = Icons.Rounded.AutoAwesome,
                     modifier = Modifier.weight(1f),
@@ -225,7 +279,7 @@ fun StudioScreen(
             if (busy == "generate") {
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "qwen models take roughly 60–120 seconds to write a full page — keep the app open.",
+                    text = "The hub validates the page is complete and auto-continues if the model gets cut off — usually 20–90 seconds. Keep the app open.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -271,7 +325,7 @@ fun StudioScreen(
                             )
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                text = "Nothing to preview yet — generate a site or load the current live page.",
+                                text = "Nothing to preview yet — describe your site above, or load the current live page.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -344,7 +398,7 @@ fun StudioScreen(
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Deploy is live on the VM immediately (/site/) and commits index.html to the web-dashboard repo on GitHub. If a page is already loaded, Generate refines it — tap Start fresh for a brand-new page.",
+                text = "Deploy writes /site/ on the VM immediately and commits index.html to GitHub. Each chat message builds on the current page — tap Start fresh for a brand-new site.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -366,5 +420,64 @@ fun StudioScreen(
             onPingModels = { vm.refreshModelHealth() },
             onDismiss = { showModelSheet = false },
         )
+    }
+}
+
+@Composable
+private fun StudioTurnBubble(turn: StudioTurn) {
+    val hc = MaterialTheme.colorScheme
+    if (turn.role == "user") {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Surface(
+                shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomEnd = 4.dp, bottomStart = 14.dp),
+                color = hc.primary.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, hc.primary.copy(alpha = 0.25f)),
+                modifier = Modifier.widthIn(max = 290.dp),
+            ) {
+                Text(
+                    text = turn.content,
+                    color = hc.onSurface,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    maxLines = 8,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+        }
+    } else {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+            Surface(
+                shape = RoundedCornerShape(topStart = 4.dp, topEnd = 14.dp, bottomEnd = 14.dp, bottomStart = 14.dp),
+                color = if (turn.error) hc.errorContainer.copy(alpha = 0.6f)
+                else if (isDarkColors()) hc.surfaceVariant.copy(alpha = 0.5f)
+                else hc.surfaceVariant.copy(alpha = 0.4f),
+                border = BorderStroke(
+                    1.dp,
+                    if (turn.error) hc.error.copy(alpha = 0.4f) else hc.outlineVariant.copy(alpha = 0.8f),
+                ),
+                modifier = Modifier.widthIn(max = 300.dp),
+            ) {
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Text(
+                        text = turn.content,
+                        color = if (turn.error) hc.onErrorContainer else hc.onSurface,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                    )
+                    if (turn.model.isNotBlank() || turn.chars > 0) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = listOf(
+                                turn.model,
+                                if (turn.chars > 0) "${turn.chars} chars" else "",
+                            ).filter { it.isNotBlank() }.joinToString(" · "),
+                            fontSize = 10.5.sp,
+                            color = hc.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
     }
 }

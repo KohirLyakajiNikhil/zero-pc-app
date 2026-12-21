@@ -32,12 +32,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Speed
@@ -79,6 +82,7 @@ import com.zeropc.app.AppViewModel
 import com.zeropc.app.ChatMessage
 import com.zeropc.app.ConnState
 import com.zeropc.app.ConnectionInfo
+import com.zeropc.app.data.AgentStep
 import com.zeropc.app.data.ModelsInfo
 import java.util.Locale
 
@@ -92,6 +96,7 @@ fun ChatScreen(
     showAllModels: Boolean,
     messages: List<ChatMessage>,
     chatBusy: Boolean,
+    onOpenUrl: (String) -> Unit,
 ) {
     var input by rememberSaveable { mutableStateOf("") }
     var showModelSheet by remember { mutableStateOf(false) }
@@ -245,7 +250,7 @@ fun ChatScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     items(messages, key = { it.id }) { msg ->
-                        MessageBubble(msg)
+                        MessageBubble(msg = msg, onOpenUrl = onOpenUrl)
                     }
                     if (chatBusy) {
                         item(key = "typing") { TypingBubble(selectedModel) }
@@ -310,7 +315,7 @@ private fun ChatEmptyState(
         Text("How can I help?", style = MaterialTheme.typography.headlineMedium)
         Spacer(Modifier.height(5.dp))
         Text(
-            text = if (selectedModel.isNotEmpty()) "Powered by $selectedModel"
+            text = if (selectedModel.isNotEmpty()) "GitHub + VM agent · $selectedModel"
             else "Pick a model above to start chatting",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -318,9 +323,9 @@ private fun ChatEmptyState(
         )
         Spacer(Modifier.height(18.dp))
         val suggestions = listOf(
-            Triple("✨", "Explain a tricky concept simply", "Explain how large language models work in simple terms."),
-            Triple("🌐", "Design a landing page for my app", "Design a modern landing page for my app with a hero section, features and a download button."),
-            Triple("🐛", "Help me debug Kotlin code", "Help me debug a Kotlin coroutine issue in my Android app."),
+            Triple("🚀", "Build PoojaMic and give me the APK", "Build target-android-app using your GitHub tools, check the latest release and give me the app-debug.apk download link to test on my phone."),
+            Triple("🔍", "Check my repos & latest build status", "Check the VM hub status and show the latest GitHub Actions run and release for all my repos."),
+            Triple("🛠", "Inspect the PoojaMic app structure", "List the files in target-android-app under app/src/main/java/com/poojamic/app and read app/build.gradle.kts to summarize the app."),
         )
         Column(
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -428,7 +433,7 @@ private fun ChatComposer(
 }
 
 @Composable
-private fun MessageBubble(msg: ChatMessage) {
+private fun MessageBubble(msg: ChatMessage, onOpenUrl: (String) -> Unit) {
     if (msg.error) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
             Surface(
@@ -501,11 +506,16 @@ private fun MessageBubble(msg: ChatMessage) {
             Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
                 if (msg.reasoning.isNotBlank()) {
                     ReasoningPanel(msg.reasoning)
-                    if (msg.content.isNotBlank()) Spacer(Modifier.height(6.dp))
+                }
+                if (msg.steps.isNotEmpty()) {
+                    if (msg.reasoning.isNotBlank()) Spacer(Modifier.height(8.dp))
+                    AgentStepsPanel(msg.steps)
                 }
                 if (msg.content.isNotBlank()) {
+                    if (msg.reasoning.isNotBlank() || msg.steps.isNotEmpty()) Spacer(Modifier.height(8.dp))
                     MarkdownText(msg.content)
                 } else {
+                    if (msg.reasoning.isNotBlank() || msg.steps.isNotEmpty()) Spacer(Modifier.height(8.dp))
                     Text(
                         text = "(No final answer" +
                             (if (msg.finishReason.isNotBlank()) " — finish: ${msg.finishReason}" else "") + ")",
@@ -513,6 +523,11 @@ private fun MessageBubble(msg: ChatMessage) {
                         fontSize = 13.sp,
                         fontStyle = FontStyle.Italic,
                     )
+                }
+                val links = remember(msg.content) { extractLinks(msg.content) }
+                if (links.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    LinkChips(links = links, onOpenUrl = onOpenUrl)
                 }
                 if (msg.model.isNotBlank()) {
                     Spacer(Modifier.height(8.dp))
@@ -523,6 +538,177 @@ private fun MessageBubble(msg: ChatMessage) {
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+            }
+        }
+    }
+}
+
+private fun toolLabel(tool: String): String = when (tool) {
+    "get_vm_status" -> "Checked VM hub & GitHub"
+    "list_files" -> "Listed repo files"
+    "read_file" -> "Read file"
+    "list_commits" -> "Listed commits"
+    "write_files" -> "Committed files"
+    "delete_file" -> "Deleted file"
+    "trigger_workflow" -> "Triggered workflow"
+    "get_build_status" -> "Checked builds & releases"
+    else -> tool
+}
+
+@Composable
+private fun AgentStepsPanel(steps: List<AgentStep>) {
+    var expanded by remember { mutableStateOf(true) }
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Rounded.Build,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(14.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "GitHub & VM actions (${steps.size})",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (expanded) "Collapse actions" else "Expand actions",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            if (expanded) {
+                Spacer(Modifier.height(6.dp))
+                steps.forEach { step ->
+                    Row(
+                        modifier = Modifier.padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Icon(
+                            imageVector = if (step.ok) Icons.Rounded.Check else Icons.Rounded.ErrorOutline,
+                            contentDescription = if (step.ok) "Done" else "Failed",
+                            tint = if (step.ok) SuccessColor else ErrorColor,
+                            modifier = Modifier
+                                .padding(top = 1.dp)
+                                .size(13.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = toolLabel(step.tool),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            val detail = step.summary.ifBlank { step.args }
+                            if (detail.isNotBlank()) {
+                                Text(
+                                    text = detail,
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private val MD_LINK_REGEX = Regex("\\]\\((https?://[^\\s)]+)\\)")
+private val BARE_URL_REGEX = Regex("https?://[^\\s<>\"')\\]]+")
+
+private fun extractLinks(text: String): List<String> {
+    if (text.isBlank()) return emptyList()
+    val out = ArrayList<String>()
+    val seen = HashSet<String>()
+    fun add(raw: String) {
+        var u = raw.trim().trimEnd('.', ',', ';', ':', '!', '?')
+        if (u.endsWith(")") && !u.contains("(")) u = u.dropLast(1)
+        if (!u.startsWith("http://") && !u.startsWith("https://")) return
+        if (seen.add(u)) out.add(u)
+    }
+    MD_LINK_REGEX.findAll(text).forEach { add(it.groupValues[1]) }
+    BARE_URL_REGEX.findAll(text).forEach { add(it.value) }
+    return out.take(6)
+}
+
+private fun compactLinkLabel(url: String): String {
+    val clean = url.substringAfter("://").removePrefix("www.").trimEnd('/')
+    return if (clean.length <= 44) clean else clean.take(41) + "…"
+}
+
+@Composable
+private fun LinkChips(links: List<String>, onOpenUrl: (String) -> Unit) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        links.forEach { url ->
+            val isApk = url.substringBefore('?').endsWith(".apk", ignoreCase = true)
+            val label = if (isApk) {
+                "Download " + url.substringBefore('?').substringAfterLast('/')
+            } else {
+                compactLinkLabel(url)
+            }
+            Surface(
+                onClick = { onOpenUrl(url) },
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = if (isApk) Icons.Rounded.Download else Icons.Rounded.OpenInNew,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = label,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (isApk) {
+                            Text(
+                                text = "Opens in your browser to download & install",
+                                fontSize = 10.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -615,6 +801,8 @@ private fun providerLabel(provider: String?): String = when (provider) {
     "gemini" -> "Gemini"
     "groq" -> "Groq"
     "pollinations" -> "Pollinations"
+    "kilo" -> "Kilo Gateway"
+    "freeai" -> "Free.ai"
     null, "" -> "NVIDIA"
     else -> provider
 }
@@ -771,7 +959,7 @@ fun ModelPickerSheet(
             Spacer(Modifier.height(4.dp))
             if (list.isEmpty()) {
                 Text(
-                    text = if (loading) "Loading models…" else "No models match. Tap Ping & refresh, or add a provider key in Settings.",
+                    text = if (loading) "Loading models…" else "No models match. Tap Ping & refresh — keyless Kilo & Free.ai models and keyed providers are checked automatically.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(vertical = 24.dp),
@@ -829,6 +1017,11 @@ fun ModelPickerSheet(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
                                             text = buildString {
+                                                val friendly = meta?.label.orEmpty().takeIf { it.isNotBlank() && it != id }
+                                                if (friendly != null) {
+                                                    append(if (friendly.length > 32) friendly.take(31) + "…" else friendly)
+                                                    append(" · ")
+                                                }
                                                 append(providerLabel(meta?.provider))
                                                 if (meta?.free == true) append(" · free")
                                                 if (pingOk == true && pingMs > 0) append(" · ${formatPingMs(pingMs)}")
