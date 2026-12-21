@@ -243,6 +243,23 @@ fun ChatScreen(
                     modifier = Modifier.align(Alignment.Center),
                 )
             } else {
+                if (messages.size > 2) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    ) {
+                        Text(
+                            text = "Resumed previous conversation — ${messages.size} messages in context. Keep chatting, or tap New chat to start over.",
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -281,6 +298,8 @@ fun ChatScreen(
             selected = selectedModel,
             showAll = showAllModels,
             loading = modelsLoading,
+            effort = vm.selectedEffort.value,
+            onEffortSelect = { vm.selectEffort(it) },
             onSelect = {
                 vm.selectModel(it)
                 showModelSheet = false
@@ -822,6 +841,8 @@ fun ModelPickerSheet(
     onRefresh: () -> Unit,
     onPingModels: () -> Unit,
     onDismiss: () -> Unit,
+    effort: String = "none",
+    onEffortSelect: (String) -> Unit = {},
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var query by remember { mutableStateOf("") }
@@ -941,6 +962,21 @@ fun ModelPickerSheet(
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text(
+                    text = "Reasoning effort",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    effortChips(
+                        current = effort,
+                        onSelect = onEffortSelect,
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(
                     text = if (showAll) "Showing all endpoints (including embedding / vision tools and models hidden by ping)"
                     else "Showing chat-capable models that passed the last ping",
                     style = MaterialTheme.typography.bodySmall,
@@ -1055,6 +1091,38 @@ fun ModelPickerSheet(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun effortChips(current: String, onSelect: (String) -> Unit) {
+    val efforts = listOf(
+        "none" to "None",
+        "low" to "Low",
+        "medium" to "Medium",
+        "high" to "High",
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        efforts.forEach { (value, label) ->
+            val isSelected = current == value
+            val hc = MaterialTheme.colorScheme
+            Surface(
+                onClick = { onSelect(value) },
+                shape = RoundedCornerShape(20.dp),
+                color = if (isSelected) hc.primary.copy(alpha = 0.2f) else hc.surfaceVariant.copy(alpha = 0.3f),
+                border = if (isSelected) BorderStroke(1.dp, hc.primary.copy(alpha = 0.6f))
+                else BorderStroke(1.dp, hc.outlineVariant.copy(alpha = 0.6f)),
+                modifier = Modifier.padding(vertical = 2.dp),
+            ) {
+                Text(
+                    text = label,
+                    fontSize = 10.5.sp,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (isSelected) hc.primary else hc.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                )
             }
         }
     }

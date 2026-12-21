@@ -66,6 +66,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val modelsLoading = MutableStateFlow(false)
     val selectedModel = MutableStateFlow(prefs.getString(KEY_MODEL, "") ?: "")
     val showAllModels = MutableStateFlow(prefs.getBoolean(KEY_SHOW_ALL, false))
+    val selectedEffort = MutableStateFlow(prefs.getString(KEY_EFFORT, "none") ?: "none")
     val themeMode = MutableStateFlow(prefs.getInt(KEY_THEME, 0))
 
     // Model health ping
@@ -200,6 +201,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun selectModel(id: String) {
         selectedModel.value = id
         prefs.edit().putString(KEY_MODEL, id).apply()
+    }
+
+    fun selectEffort(effort: String) {
+        selectedEffort.value = effort
+        prefs.edit().putString(KEY_EFFORT, effort).apply()
     }
 
     fun setShowAll(value: Boolean) {
@@ -448,7 +454,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val history = messages.value
                     .filter { !it.error && it.content.isNotBlank() }
                     .map { ChatTurn(it.role, it.content) }
-                val r = api.chat(hubUrl.value, model, history)
+                val r = api.chat(hubUrl.value, model, history, effort = selectedEffort.value.takeIf { it != "none" })
                 val reply = ChatMessage(
                     id = UUID.randomUUID().toString(),
                     role = "assistant",
@@ -670,6 +676,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     currentHtml = currentHtml,
                     history = priorHistory,
                     maxTokens = 8192,
+                    effort = selectedEffort.value.takeIf { it != "none" },
                 )
                 studioHtml.value = r.html
                 studioMessage.value = "Generated ${r.html.length} characters with ${r.model}" +
@@ -836,6 +843,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private const val KEY_HUB_URL = "hub_url"
         private const val KEY_MODEL = "selected_model"
         private const val KEY_SHOW_ALL = "show_all_models"
+        private const val KEY_EFFORT = "selected_effort"
         private const val KEY_THEME = "theme_mode"
         private const val KEY_MESSAGES = "chat_messages"
         private const val KEY_STUDIO_HTML = "studio_html"

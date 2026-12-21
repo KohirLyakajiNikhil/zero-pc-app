@@ -5,6 +5,16 @@ Every released version has a section here. CI copies the matching section into
 the `latest-dev` GitHub release body, and the hub returns it from
 `/api/app/update` so the app can show "What's new" before you update.
 
+## [1.4.0] - 2026-12-21
+
+### New
+- **Model reasoning effort control** — choose None / Low / Medium / High in the model picker. Effort is sent to NVIDIA Build and OpenRouter reasoning models so you can trade speed for depth on demand. Default is None for the fastest responses.
+- **Conversation continuity** — Chat and Website Studio show a "Resumed previous conversation / site work" banner when your message history is restored after a reconnect or app restart, so you can keep going instead of starting over.
+
+### Improved
+- Website generation accepts the effort hint too — use "None" for the fastest page builds, or higher effort for more complex layouts.
+- Clearer model guidance in Studio: slower VLM models can time out on long HTML; prefer `kilo/upstage/solar-mini-4-5-free`, `kilo/kilo-auto/free` or `kilo/nvidia/nemotron-3.5-lightning:free` for website generation.
+
 ## [1.3.0] - 2026-12-21
 
 ### New

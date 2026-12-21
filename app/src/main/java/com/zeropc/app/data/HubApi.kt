@@ -434,6 +434,7 @@ class HubClient {
         temperature: Double = 0.7,
         maxTokens: Int = 2048,
         agent: Boolean = true,
+        effort: String? = null,
     ): ChatResult = withContext(Dispatchers.IO) {
         val body = JSONObject().apply {
             put("model", model)
@@ -448,6 +449,7 @@ class HubClient {
             put("temperature", temperature)
             put("max_tokens", maxTokens)
             put("agent", agent)
+            if (effort != null && effort.isNotEmpty() && effort != "none") put("effort", effort)
         }
         val o = execute("POST", "${base(baseUrl)}/api/chat", body)
         ChatResult(
@@ -536,11 +538,13 @@ class HubClient {
         currentHtml: String?,
         history: List<ChatTurn> = emptyList(),
         maxTokens: Int = 8192,
+        effort: String? = null,
     ): WebsiteGenResult = withContext(Dispatchers.IO) {
         val body = JSONObject().apply {
             put("prompt", prompt)
             put("model", model)
             put("max_tokens", maxTokens)
+            if (effort != null && effort.isNotEmpty() && effort != "none") put("effort", effort)
             if (!currentHtml.isNullOrBlank()) put("current_html", currentHtml)
             if (history.isNotEmpty()) {
                 put("history", JSONArray().apply {

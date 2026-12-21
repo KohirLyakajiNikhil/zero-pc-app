@@ -178,6 +178,23 @@ fun StudioScreen(
                     )
                 }
             } else {
+                if (history.size > 8) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "Continuing previous site work — ${history.size} messages in context. Keep messaging to refine, or tap Start fresh for a new site.",
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
                 Column(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth(),
@@ -411,6 +428,8 @@ fun StudioScreen(
             selected = selectedModel,
             showAll = showAllModels,
             loading = modelsLoading,
+            effort = vm.selectedEffort.value,
+            onEffortSelect = { vm.selectEffort(it) },
             onSelect = {
                 vm.selectModel(it)
                 showModelSheet = false
