@@ -8,7 +8,6 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
 import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
@@ -389,40 +388,6 @@ class HubClient {
             htmlUrl = o.str("html_url"),
             error = o.str("error"),
         )
-    }
-
-    /** Download an APK straight from the release URL to [dest]; reports bytes read / total (-1 if unknown). */
-    suspend fun downloadFile(url: String, dest: File, onProgress: (Long, Long) -> Unit) = withContext(Dispatchers.IO) {
-        val dl = OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(120, TimeUnit.SECONDS)
-            .build()
-        val req = Request.Builder().url(url).header("Accept", "application/octet-stream").build()
-        try {
-            dl.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) throw HubException("Update download failed (HTTP ${resp.code})")
-                val body = resp.body ?: throw HubException("Update download returned no data")
-                val total = body.contentLength()
-                dest.parentFile?.mkdirs()
-                body.byteStream().use { input ->
-                    dest.outputStream().use { output ->
-                        val buf = ByteArray(64 * 1024)
-                        var read = 0L
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n <= 0) break
-                            output.write(buf, 0, n)
-                            read += n
-                            onProgress(read, total)
-                        }
-                    }
-                }
-            }
-        } catch (e: HubException) {
-            throw e
-        } catch (e: IOException) {
-            throw HubException("Update download failed: ${e.message ?: "network error"}")
-        }
     }
 
     suspend fun chat(

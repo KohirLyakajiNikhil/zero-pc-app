@@ -19,13 +19,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CloudDownload
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -39,7 +37,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -82,8 +79,6 @@ fun SettingsScreen(
     val healthMessageError by vm.healthMessageError.collectAsStateWithLifecycle()
     val updateInfo by vm.updateInfo.collectAsStateWithLifecycle()
     val updateChecking by vm.updateChecking.collectAsStateWithLifecycle()
-    val updateDownloading by vm.updateDownloading.collectAsStateWithLifecycle()
-    val updateProgress by vm.updateProgress.collectAsStateWithLifecycle()
     val updateMessage by vm.updateMessage.collectAsStateWithLifecycle()
     val updateMessageError by vm.updateMessageError.collectAsStateWithLifecycle()
 
@@ -184,7 +179,7 @@ fun SettingsScreen(
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Checks the latest-dev release through the hub, downloads the APK on this phone and opens Android's installer — so future updates happen right here in the app.",
+                text = "The app asks the hub if a newer release exists, then hands the download to your browser. This app itself never downloads or launches APKs and doesn't request the \"install unknown apps\" permission, and every update is signed with the same private release key — so Play Protect stays happy and installs update in place.",
                 style = MaterialTheme.typography.bodySmall,
                 color = hc.onSurfaceVariant,
             )
@@ -192,7 +187,7 @@ fun SettingsScreen(
             GhostButton(
                 text = if (updateChecking) "Checking for updates…" else "Check for update",
                 onClick = { vm.checkForUpdate() },
-                enabled = online && !updateChecking && !updateDownloading,
+                enabled = online && !updateChecking,
                 loading = updateChecking,
                 icon = Icons.Rounded.CloudDownload,
                 modifier = Modifier.fillMaxWidth(),
@@ -201,25 +196,12 @@ fun SettingsScreen(
             if (info != null && info.updateAvailable) {
                 Spacer(Modifier.height(8.dp))
                 GradientButton(
-                    text = if (updateDownloading) "Downloading…" else "Download & install v${info.latestVersionName.ifEmpty { "new" }} (build ${info.latestVersionCode})" +
-                        (if (info.size > 0) " · ${formatBytes(info.size)}" else ""),
-                    onClick = { vm.downloadAndInstallUpdate() },
-                    enabled = !updateDownloading,
-                    loading = updateDownloading,
-                    icon = Icons.Rounded.Download,
+                    text = "Download v${info.latestVersionName.ifEmpty { "new" }} (build ${info.latestVersionCode})" +
+                        (if (info.size > 0) " · ${formatBytes(info.size)}" else "") + " in browser",
+                    onClick = { vm.openUpdateInBrowser() },
+                    icon = Icons.Rounded.OpenInNew,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (updateDownloading && updateProgress >= 0f) {
-                    Spacer(Modifier.height(6.dp))
-                    LinearProgressIndicator(
-                        progress = { updateProgress.coerceIn(0f, 1f) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(50)),
-                        color = hc.primary,
-                        trackColor = hc.surfaceVariant,
-                    )
-                }
             }
             if (updateMessage.isNotBlank()) {
                 Spacer(Modifier.height(8.dp))
@@ -604,7 +586,7 @@ fun SettingsScreen(
             AboutLink("target-android-app — PoojaMic builds", "https://github.com/$owner/target-android-app", onOpenUrl)
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "APK updates are signed with a fixed debug key, so new builds install straight over the old version. Tailscale must stay connected on this phone to reach the hub.",
+                text = "APK updates are signed with a private release key (never the public debug key), so Play Protect trusts the signing identity and new builds install straight over the old version. Tailscale must stay connected on this phone to reach the hub.",
                 style = MaterialTheme.typography.bodySmall,
                 color = hc.onSurfaceVariant.copy(alpha = 0.85f),
             )

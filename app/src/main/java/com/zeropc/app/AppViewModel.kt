@@ -1,13 +1,10 @@
 package com.zeropc.app
 
 import android.app.Application
-import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.provider.Settings
-import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.zeropc.app.data.ChatTurn
@@ -22,7 +19,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
 import java.util.Locale
 import java.util.UUID
 
@@ -71,8 +67,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val appVersionCode: Long
     val updateInfo = MutableStateFlow<UpdateInfo?>(null)
     val updateChecking = MutableStateFlow(false)
-    val updateDownloading = MutableStateFlow(false)
-    val updateProgress = MutableStateFlow(0f)
     val updateMessage = MutableStateFlow("")
     val updateMessageError = MutableStateFlow(false)
 
@@ -343,7 +337,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // ------------------------------------------------------------------
 
     fun checkForUpdate() {
-        if (updateChecking.value || updateDownloading.value) return
+        if (updateChecking.value) return
         updateChecking.value = true
         updateMessage.value = "Checking for updates…"
         updateMessageError.value = false
@@ -359,7 +353,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     info.updateAvailable -> {
                         val name = info.latestVersionName.ifEmpty { "new build" }
                         updateMessage.value = "Update available: v$name (build ${info.latestVersionCode})" +
-                            (if (info.size > 0) " · ${fmtBytes(info.size)}" else "")
+                            (if (info.size > 0) " · ${fmtBytes(info.size)}" else "") +
+                            " — download it in your browser below."
                         updateMessageError.value = false
                     }
                     info.latestVersionCode > 0 -> {
@@ -380,62 +375,31 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun downloadAndInstallUpdate() {
+    /**
+     * Hands the APK download to the phone's browser instead of downloading and
+     * launching an installer in-app. Self-installing from inside a sideloaded app
+     * needs REQUEST_INSTALL_PACKAGES and looks like a dropper to Play Protect.
+     * The browser's download manager handles the install; this app only opens the URL.
+     */
+    fun openUpdateInBrowser() {
         val info = updateInfo.value ?: return
-        if (!info.updateAvailable || info.downloadUrl.isEmpty() || updateDownloading.value) return
-        val app = getApplication<Application>()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !app.packageManager.canRequestPackageInstalls()) {
-            updateMessage.value = "Allow \"Install unknown apps\" for Zero-PC, come back and tap Download & install."
+        val url = info.downloadUrl.ifEmpty { info.htmlUrl }
+        if (url.isEmpty()) {
+            updateMessage.value = "No download link in the latest release yet."
             updateMessageError.value = true
-            try {
-                app.startActivity(
-                    Intent(
-                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:${app.packageName}"),
-                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                )
-            } catch (_: Exception) {
-            }
             return
         }
-        updateDownloading.value = true
-        updateProgress.value = 0f
-        updateMessage.value = "Downloading update…"
-        updateMessageError.value = false
-        viewModelScope.launch {
-            try {
-                val dir = File(app.filesDir, "updates")
-                dir.mkdirs()
-                dir.listFiles()?.forEach { if (it.isFile) it.delete() }
-                val dest = File(dir, "zero-pc-${info.latestVersionCode}.apk")
-                api.downloadFile(info.downloadUrl, dest) { read, total ->
-                    updateProgress.value = if (total > 0) (read.toFloat() / total.toFloat()).coerceIn(0f, 1f) else -1f
-                }
-                if (dest.length() < 100_000L) throw Exception("Downloaded file looks too small to be the APK")
-                updateMessage.value = "Downloaded ${fmtBytes(dest.length())} — opening installer…"
-                launchInstaller(app, dest)
-            } catch (e: Exception) {
-                updateMessage.value = e.message ?: "Update download failed"
-                updateMessageError.value = true
-            } finally {
-                updateDownloading.value = false
-            }
-        }
-    }
-
-    private fun launchInstaller(app: Application, apk: File) {
+        val app = getApplication<Application>()
         try {
-            val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", apk)
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                clipData = ClipData.newRawUri("apk", uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             app.startActivity(intent)
-            updateMessage.value = "Opening installer — confirm Install to finish updating."
+            updateMessage.value = "Download opened in your browser — open the downloaded APK and tap Install. It updates the app in place (same release key), keeping your chats."
             updateMessageError.value = false
         } catch (e: Exception) {
-            updateMessage.value = "Could not open installer: ${e.message ?: "unknown"}. APK saved at ${apk.absolutePath}"
+            updateMessage.value = "Couldn't open a browser. Download link: $url"
             updateMessageError.value = true
         }
     }
