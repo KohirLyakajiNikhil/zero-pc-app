@@ -1,0 +1,40 @@
+name: Build Zero-PC App
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: 'gradle'
+
+      - name: Fix gradlew CRLF line endings
+        run: |
+          tr -d '\r' < gradlew > gradlew.tmp && mv gradlew.tmp gradlew
+          chmod +x gradlew
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Upload APK to Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-dev
+          name: Zero-PC Controller — Latest Dev
+          body: Automated build from ${{ github.sha }}
+          files: app/build/outputs/apk/debug/app-debug.apk
+          make_latest: true
