@@ -8,6 +8,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
@@ -28,6 +29,40 @@ data class HubConfig(
     val hasGithubToken: Boolean,
     val defaultModel: String,
     val tailscaleIp: String,
+    val hasOpenrouterKey: Boolean = false,
+    val hasGeminiKey: Boolean = false,
+    val hasGroqKey: Boolean = false,
+    val hasPollinationsKey: Boolean = false,
+)
+
+data class ModelHealth(val ok: Boolean, val ms: Int, val error: String)
+
+data class HealthState(
+    val running: Boolean = false,
+    val done: Int = 0,
+    val total: Int = 0,
+    val checkedAt: Double = 0.0,
+    val results: Map<String, ModelHealth> = emptyMap(),
+)
+
+data class ProviderInfo(
+    val id: String,
+    val label: String,
+    val configured: Boolean,
+    val free: Boolean,
+    val chatCount: Int,
+    val note: String,
+)
+
+data class ModelMeta(
+    val provider: String = "",
+    val label: String = "",
+    val free: Boolean = false,
+    val chat: Boolean = true,
+    val note: String = "",
+    val healthy: Boolean? = null,
+    val pingMs: Int = 0,
+    val pingError: String = "",
 )
 
 data class ModelsInfo(
@@ -36,6 +71,22 @@ data class ModelsInfo(
     val default: String,
     val count: Int,
     val hasNvidiaKey: Boolean,
+    val providers: List<ProviderInfo> = emptyList(),
+    val modelInfo: Map<String, ModelMeta> = emptyMap(),
+    val unhealthy: List<String> = emptyList(),
+    val health: HealthState = HealthState(),
+)
+
+data class UpdateInfo(
+    val ok: Boolean,
+    val latestVersionCode: Int,
+    val latestVersionName: String,
+    val updateAvailable: Boolean,
+    val downloadUrl: String,
+    val size: Long,
+    val publishedAt: String,
+    val htmlUrl: String,
+    val error: String,
 )
 
 data class ChatTurn(val role: String, val content: String)
@@ -199,6 +250,10 @@ class HubClient {
             hasGithubToken = o.optBoolean("has_github_token", false),
             defaultModel = o.str("default_model"),
             tailscaleIp = o.str("tailscale_ip"),
+            hasOpenrouterKey = o.optBoolean("has_openrouter_key", false),
+            hasGeminiKey = o.optBoolean("has_gemini_key", false),
+            hasGroqKey = o.optBoolean("has_groq_key", false),
+            hasPollinationsKey = o.optBoolean("has_pollinations_key", false),
         )
     }
 
@@ -207,11 +262,19 @@ class HubClient {
         githubToken: String?,
         nvidiaApiKey: String?,
         defaultModel: String?,
+        openrouterApiKey: String? = null,
+        geminiApiKey: String? = null,
+        groqApiKey: String? = null,
+        pollinationsApiKey: String? = null,
     ): ConfigSaveResult = withContext(Dispatchers.IO) {
         val body = JSONObject()
         if (!githubToken.isNullOrBlank()) body.put("github_token", githubToken.trim())
         if (!nvidiaApiKey.isNullOrBlank()) body.put("nvidia_api_key", nvidiaApiKey.trim())
         if (!defaultModel.isNullOrBlank()) body.put("default_model", defaultModel.trim())
+        if (!openrouterApiKey.isNullOrBlank()) body.put("openrouter_api_key", openrouterApiKey.trim())
+        if (!geminiApiKey.isNullOrBlank()) body.put("gemini_api_key", geminiApiKey.trim())
+        if (!groqApiKey.isNullOrBlank()) body.put("groq_api_key", groqApiKey.trim())
+        if (!pollinationsApiKey.isNullOrBlank()) body.put("pollinations_api_key", pollinationsApiKey.trim())
         val o = execute("POST", "${base(baseUrl)}/api/config", body)
         ConfigSaveResult(
             ok = o.optBoolean("ok", true),
@@ -223,16 +286,143 @@ class HubClient {
         )
     }
 
+    private fun parseHealth(o: JSONObject?): HealthState {
+        if (o == null) return HealthState()
+        val results = HashMap<String, ModelHealth>()
+        val res = o.optJSONObject("results")
+        if (res != null) {
+            val keys = res.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val r = res.optJSONObject(k) ?: continue
+                results[k] = ModelHealth(
+                    ok = r.optBoolean("ok", false),
+                    ms = r.optInt("ms", 0),
+                    error = r.str("error"),
+                )
+            }
+        }
+        return HealthState(
+            running = o.optBoolean("running", false),
+            done = o.optInt("done", 0),
+            total = o.optInt("total", 0),
+            checkedAt = o.optDouble("checked_at", 0.0),
+            results = results,
+        )
+    }
+
     suspend fun models(baseUrl: String, force: Boolean = false): ModelsInfo = withContext(Dispatchers.IO) {
         val url = "${base(baseUrl)}/api/models" + if (force) "?force=true" else ""
         val o = execute("GET", url)
+        val providers = ArrayList<ProviderInfo>()
+        val parr = o.optJSONArray("providers")
+        if (parr != null) {
+            for (i in 0 until parr.length()) {
+                val p = parr.optJSONObject(i) ?: continue
+                providers.add(
+                    ProviderInfo(
+                        id = p.str("id"),
+                        label = p.str("label"),
+                        configured = p.optBoolean("configured", false),
+                        free = p.optBoolean("free", false),
+                        chatCount = p.optInt("chat_count", 0),
+                        note = p.str("note"),
+                    )
+                )
+            }
+        }
+        val modelInfo = HashMap<String, ModelMeta>()
+        val mi = o.optJSONObject("model_info")
+        if (mi != null) {
+            val keys = mi.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val m = mi.optJSONObject(k) ?: continue
+                val healthy = if (m.has("healthy") && !m.isNull("healthy")) m.optBoolean("healthy", true) else null
+                modelInfo[k] = ModelMeta(
+                    provider = m.str("provider"),
+                    label = m.str("label"),
+                    free = m.optBoolean("free", false),
+                    chat = m.optBoolean("chat", true),
+                    note = m.str("note"),
+                    healthy = healthy,
+                    pingMs = m.optInt("ping_ms", 0),
+                    pingError = m.str("ping_error"),
+                )
+            }
+        }
         ModelsInfo(
             chat = o.stringList("chat"),
             all = o.stringList("all"),
             default = o.str("default"),
             count = o.optInt("count", 0),
             hasNvidiaKey = o.optBoolean("has_nvidia_key", false),
+            providers = providers,
+            modelInfo = modelInfo,
+            unhealthy = o.stringList("unhealthy"),
+            health = parseHealth(o.optJSONObject("health")),
         )
+    }
+
+    suspend fun modelHealth(baseUrl: String): HealthState = withContext(Dispatchers.IO) {
+        parseHealth(execute("GET", "${base(baseUrl)}/api/models/health"))
+    }
+
+    suspend fun startModelHealth(baseUrl: String): HealthState = withContext(Dispatchers.IO) {
+        parseHealth(execute("POST", "${base(baseUrl)}/api/models/health/refresh"))
+    }
+
+    suspend fun resetModelHealth(baseUrl: String): HealthState = withContext(Dispatchers.IO) {
+        parseHealth(execute("POST", "${base(baseUrl)}/api/models/health/reset"))
+    }
+
+    suspend fun appUpdate(baseUrl: String, versionCode: Long): UpdateInfo = withContext(Dispatchers.IO) {
+        val o = execute("GET", "${base(baseUrl)}/api/app/update?version_code=$versionCode")
+        UpdateInfo(
+            ok = o.optBoolean("ok", false),
+            latestVersionCode = o.optInt("latest_version_code", 0),
+            latestVersionName = o.str("latest_version_name"),
+            updateAvailable = o.optBoolean("update_available", false),
+            downloadUrl = o.str("download_url"),
+            size = o.optLong("size", 0L),
+            publishedAt = o.str("published_at"),
+            htmlUrl = o.str("html_url"),
+            error = o.str("error"),
+        )
+    }
+
+    /** Download an APK straight from the release URL to [dest]; reports bytes read / total (-1 if unknown). */
+    suspend fun downloadFile(url: String, dest: File, onProgress: (Long, Long) -> Unit) = withContext(Dispatchers.IO) {
+        val dl = OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .build()
+        val req = Request.Builder().url(url).header("Accept", "application/octet-stream").build()
+        try {
+            dl.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw HubException("Update download failed (HTTP ${resp.code})")
+                val body = resp.body ?: throw HubException("Update download returned no data")
+                val total = body.contentLength()
+                dest.parentFile?.mkdirs()
+                body.byteStream().use { input ->
+                    dest.outputStream().use { output ->
+                        val buf = ByteArray(64 * 1024)
+                        var read = 0L
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            output.write(buf, 0, n)
+                            read += n
+                            onProgress(read, total)
+                        }
+                    }
+                }
+            }
+        } catch (e: HubException) {
+            throw e
+        } catch (e: IOException) {
+            throw HubException("Update download failed: ${e.message ?: "network error"}")
+        }
     }
 
     suspend fun chat(

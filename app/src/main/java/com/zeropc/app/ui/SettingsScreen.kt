@@ -18,9 +18,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -34,12 +39,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.zeropc.app.AppViewModel
 import com.zeropc.app.ConnState
 import com.zeropc.app.ConnectionInfo
@@ -61,9 +68,24 @@ fun SettingsScreen(
     var urlInput by rememberSaveable(hubUrl) { mutableStateOf(hubUrl) }
     var ghInput by remember { mutableStateOf("") }
     var nvInput by remember { mutableStateOf("") }
+    var orInput by remember { mutableStateOf("") }
+    var gemInput by remember { mutableStateOf("") }
+    var groqInput by remember { mutableStateOf("") }
+    var pollInput by remember { mutableStateOf("") }
     var modelInput by rememberSaveable(config?.defaultModel ?: "") {
         mutableStateOf(config?.defaultModel ?: "")
     }
+
+    val models by vm.models.collectAsStateWithLifecycle()
+    val healthBusy by vm.healthBusy.collectAsStateWithLifecycle()
+    val healthMessage by vm.healthMessage.collectAsStateWithLifecycle()
+    val healthMessageError by vm.healthMessageError.collectAsStateWithLifecycle()
+    val updateInfo by vm.updateInfo.collectAsStateWithLifecycle()
+    val updateChecking by vm.updateChecking.collectAsStateWithLifecycle()
+    val updateDownloading by vm.updateDownloading.collectAsStateWithLifecycle()
+    val updateProgress by vm.updateProgress.collectAsStateWithLifecycle()
+    val updateMessage by vm.updateMessage.collectAsStateWithLifecycle()
+    val updateMessageError by vm.updateMessageError.collectAsStateWithLifecycle()
 
     val online = connection.state == ConnState.ONLINE
     val owner = config?.githubOwner?.ifEmpty { null } ?: "KohirLyakajiNikhil"
@@ -146,6 +168,74 @@ fun SettingsScreen(
             )
         }
 
+        // ---------------- App updates ----------------
+        GlassCard(Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                GradientIconBox(icon = Icons.Rounded.CloudDownload, size = 38.dp, radius = 12.dp, iconSize = 20.dp)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("App updates", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Installed v${vm.appVersionName} · build ${vm.appVersionCode}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = hc.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Checks the latest-dev release through the hub, downloads the APK on this phone and opens Android's installer — so future updates happen right here in the app.",
+                style = MaterialTheme.typography.bodySmall,
+                color = hc.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(10.dp))
+            GhostButton(
+                text = if (updateChecking) "Checking for updates…" else "Check for update",
+                onClick = { vm.checkForUpdate() },
+                enabled = online && !updateChecking && !updateDownloading,
+                loading = updateChecking,
+                icon = Icons.Rounded.CloudDownload,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            val info = updateInfo
+            if (info != null && info.updateAvailable) {
+                Spacer(Modifier.height(8.dp))
+                GradientButton(
+                    text = if (updateDownloading) "Downloading…" else "Download & install v${info.latestVersionName.ifEmpty { "new" }} (build ${info.latestVersionCode})" +
+                        (if (info.size > 0) " · ${formatBytes(info.size)}" else ""),
+                    onClick = { vm.downloadAndInstallUpdate() },
+                    enabled = !updateDownloading,
+                    loading = updateDownloading,
+                    icon = Icons.Rounded.Download,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (updateDownloading && updateProgress >= 0f) {
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(
+                        progress = { updateProgress.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(50)),
+                        color = hc.primary,
+                        trackColor = hc.surfaceVariant,
+                    )
+                }
+            }
+            if (updateMessage.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = updateMessage,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                    color = if (updateMessageError) ErrorColor else hc.onSurfaceVariant,
+                )
+            }
+            if (info != null && info.htmlUrl.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                AboutLink("Open release page", info.htmlUrl, onOpenUrl)
+            }
+        }
+
         // ---------------- API keys ----------------
         GlassCard(Modifier.fillMaxWidth()) {
             Text("API KEYS & DEFAULT MODEL", fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, color = hc.onSurfaceVariant)
@@ -158,6 +248,24 @@ fun SettingsScreen(
                 StatusPill(
                     text = "GitHub token " + if (config?.hasGithubToken == true) "✓" else "missing",
                     color = if (config?.hasGithubToken == true) SuccessColor else ErrorColor,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatusPill(
+                    text = "OpenRouter " + if (config?.hasOpenrouterKey == true) "✓" else "off",
+                    color = if (config?.hasOpenrouterKey == true) SuccessColor else hc.onSurfaceVariant,
+                    showDot = false,
+                )
+                StatusPill(
+                    text = "Gemini " + if (config?.hasGeminiKey == true) "✓" else "off",
+                    color = if (config?.hasGeminiKey == true) SuccessColor else hc.onSurfaceVariant,
+                    showDot = false,
+                )
+                StatusPill(
+                    text = "Groq " + if (config?.hasGroqKey == true) "✓" else "off",
+                    color = if (config?.hasGroqKey == true) SuccessColor else hc.onSurfaceVariant,
+                    showDot = false,
                 )
             }
             if (config != null) {
@@ -208,7 +316,95 @@ fun SettingsScreen(
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "NVIDIA Build API key (nvapi-…). Stored only in the VM's chmod 600 .env file; used for all chat and website generation.",
+                text = "NVIDIA Build API key (nvapi-…). Stored only in the VM's chmod 600 .env file; primary chat and website generation provider.",
+                style = MaterialTheme.typography.bodySmall,
+                color = hc.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = orInput,
+                onValueChange = { orInput = it },
+                placeholder = { Text("OpenRouter key sk-or-… (optional free key)", fontSize = 13.sp) },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = hc.primary,
+                    unfocusedBorderColor = hc.outlineVariant,
+                    focusedContainerColor = hc.surface.copy(alpha = 0.4f),
+                    unfocusedContainerColor = hc.surface.copy(alpha = 0.4f),
+                ),
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "OpenRouter free models — create a free key at openrouter.ai/keys to unlock ~14 :free chat models.",
+                style = MaterialTheme.typography.bodySmall,
+                color = hc.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = gemInput,
+                onValueChange = { gemInput = it },
+                placeholder = { Text("Gemini key AIza… (optional free key)", fontSize = 13.sp) },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = hc.primary,
+                    unfocusedBorderColor = hc.outlineVariant,
+                    focusedContainerColor = hc.surface.copy(alpha = 0.4f),
+                    unfocusedContainerColor = hc.surface.copy(alpha = 0.4f),
+                ),
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Google Gemini — free key at aistudio.google.com/apikey (free tier has per-minute / daily quotas).",
+                style = MaterialTheme.typography.bodySmall,
+                color = hc.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = groqInput,
+                onValueChange = { groqInput = it },
+                placeholder = { Text("Groq key gsk_… (optional free key)", fontSize = 13.sp) },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = hc.primary,
+                    unfocusedBorderColor = hc.outlineVariant,
+                    focusedContainerColor = hc.surface.copy(alpha = 0.4f),
+                    unfocusedContainerColor = hc.surface.copy(alpha = 0.4f),
+                ),
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Groq — free key at console.groq.com/keys. Very fast open-source models with a generous free tier.",
+                style = MaterialTheme.typography.bodySmall,
+                color = hc.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = pollInput,
+                onValueChange = { pollInput = it },
+                placeholder = { Text("Pollinations key (optional — works without one)", fontSize = 13.sp) },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = hc.primary,
+                    unfocusedBorderColor = hc.outlineVariant,
+                    focusedContainerColor = hc.surface.copy(alpha = 0.4f),
+                    unfocusedContainerColor = hc.surface.copy(alpha = 0.4f),
+                ),
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Pollinations works without a key, but the anonymous tier is limited to about 1 reply every 45 s per network. A free key raises the limit.",
                 style = MaterialTheme.typography.bodySmall,
                 color = hc.onSurfaceVariant,
             )
@@ -216,7 +412,7 @@ fun SettingsScreen(
             OutlinedTextField(
                 value = modelInput,
                 onValueChange = { modelInput = it },
-                placeholder = { Text("qwen/qwen4-35b-a3b", fontSize = 13.5.sp) },
+                placeholder = { Text("nvidia/nemotron-3.5-super-vl-120b-a12b", fontSize = 13.5.sp) },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth(),
@@ -239,10 +435,18 @@ fun SettingsScreen(
                 onClick = {
                     val gh = ghInput
                     val nv = nvInput
+                    val orKey = orInput
+                    val gm = gemInput
+                    val gq = groqInput
+                    val pl = pollInput
                     val dm = modelInput
                     ghInput = ""
                     nvInput = ""
-                    vm.saveConfig(gh, nv, dm)
+                    orInput = ""
+                    gemInput = ""
+                    groqInput = ""
+                    pollInput = ""
+                    vm.saveConfig(gh, nv, dm, orKey, gm, gq, pl)
                 },
                 enabled = online && !configSaving,
                 loading = configSaving,
@@ -280,6 +484,67 @@ fun SettingsScreen(
                         )
                     }
                 }
+            }
+        }
+
+        // ---------------- Model health ----------------
+        GlassCard(Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                GradientIconBox(icon = Icons.Rounded.Speed, size = 38.dp, radius = 12.dp, iconSize = 20.dp)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Model health (ping)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "${models.chat.size} in chat list · ${models.all.size} total" +
+                            (if (models.unhealthy.isNotEmpty()) " · ${models.unhealthy.size} hidden by ping" else ""),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = hc.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Nothing is hard-coded: the hub pings every chat-capable model and updates the list dynamically. Reachable models are added to the chat list (fastest first); unreachable ones are removed until a later ping succeeds. Results are saved on the hub.",
+                style = MaterialTheme.typography.bodySmall,
+                color = hc.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(10.dp))
+            val running = models.health.running || healthBusy
+            GradientButton(
+                text = if (running) "Pinging… ${models.health.done}/${models.health.total}" else "Ping & refresh models",
+                onClick = { vm.refreshModelHealth() },
+                enabled = online && !healthBusy,
+                loading = running,
+                icon = Icons.Rounded.Speed,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (!running) {
+                Spacer(Modifier.height(8.dp))
+                GhostButton(
+                    text = "Restore all models",
+                    onClick = { vm.resetModelHealth() },
+                    enabled = online && !healthBusy && models.health.results.isNotEmpty(),
+                    icon = Icons.Rounded.Refresh,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (healthMessage.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = healthMessage,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                    color = if (healthMessageError) ErrorColor else hc.onSurfaceVariant,
+                )
+            }
+            if (models.unhealthy.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Hidden by last ping: " + models.unhealthy.take(6).joinToString(", ") +
+                        (if (models.unhealthy.size > 6) " …" else ""),
+                    fontSize = 11.sp,
+                    color = ErrorColor.copy(alpha = 0.9f),
+                )
             }
         }
 
@@ -323,12 +588,12 @@ fun SettingsScreen(
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text("Zero-PC Controller", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text("v1.0.0 · package com.zeropc.app", style = MaterialTheme.typography.bodySmall, color = hc.onSurfaceVariant)
+                    Text("v${vm.appVersionName} · build ${vm.appVersionCode} · package com.zeropc.app", style = MaterialTheme.typography.bodySmall, color = hc.onSurfaceVariant)
                 }
             }
             Spacer(Modifier.height(10.dp))
             Text(
-                text = "Your pocket command center for a headless cloud setup: the tiny GCP VM only runs Tailscale and the Zero-PC hub. NVIDIA Build handles AI inference, GitHub Actions builds the Android APKs, and the VM serves your website at /site/.",
+                text = "Your pocket command center for a headless cloud setup: the tiny GCP VM only runs Tailscale and the Zero-PC hub. NVIDIA Build and optional free providers (OpenRouter, Gemini, Groq, Pollinations) handle AI inference, GitHub Actions builds the Android APKs, and the VM serves your website at /site/.",
                 style = MaterialTheme.typography.bodySmall,
                 color = hc.onSurfaceVariant,
             )

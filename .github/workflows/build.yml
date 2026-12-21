@@ -22,6 +22,15 @@ jobs:
           distribution: 'temurin'
           cache: 'gradle'
 
+      - name: Read app version
+        id: appver
+        run: |
+          VC=$(grep -oP 'versionCode\s*=\s*\K[0-9]+' app/build.gradle.kts | head -1)
+          VN=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -1)
+          echo "code=$VC" >> "$GITHUB_OUTPUT"
+          echo "name=$VN" >> "$GITHUB_OUTPUT"
+          echo "Building Zero-PC Controller v$VN (versionCode $VC)"
+
       - name: Fix gradlew CRLF line endings
         run: |
           tr -d '\r' < gradlew > gradlew.tmp && mv gradlew.tmp gradlew
@@ -35,6 +44,9 @@ jobs:
         with:
           tag_name: latest-dev
           name: Zero-PC Controller — Latest Dev
-          body: Automated build from ${{ github.sha }}
+          body: |
+            Automated build from ${{ github.sha }}
+            version_code: ${{ steps.appver.outputs.code }}
+            version_name: ${{ steps.appver.outputs.name }}
           files: app/build/outputs/apk/debug/app-debug.apk
           make_latest: true

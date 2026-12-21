@@ -1,7 +1,13 @@
 package com.zeropc.app
 
 import android.app.Application
+import android.content.ClipData
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.zeropc.app.data.ChatTurn
@@ -9,12 +15,15 @@ import com.zeropc.app.data.GithubStatus
 import com.zeropc.app.data.HubClient
 import com.zeropc.app.data.HubConfig
 import com.zeropc.app.data.ModelsInfo
+import com.zeropc.app.data.UpdateInfo
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.util.Locale
 import java.util.UUID
 
 enum class ConnState { CHECKING, ONLINE, OFFLINE }
@@ -52,6 +61,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val showAllModels = MutableStateFlow(prefs.getBoolean(KEY_SHOW_ALL, false))
     val themeMode = MutableStateFlow(prefs.getInt(KEY_THEME, 0))
 
+    // Model health ping
+    val healthBusy = MutableStateFlow(false)
+    val healthMessage = MutableStateFlow("")
+    val healthMessageError = MutableStateFlow(false)
+
+    // App updates
+    val appVersionName: String
+    val appVersionCode: Long
+    val updateInfo = MutableStateFlow<UpdateInfo?>(null)
+    val updateChecking = MutableStateFlow(false)
+    val updateDownloading = MutableStateFlow(false)
+    val updateProgress = MutableStateFlow(0f)
+    val updateMessage = MutableStateFlow("")
+    val updateMessageError = MutableStateFlow(false)
+
     val messages = MutableStateFlow<List<ChatMessage>>(emptyList())
     val chatBusy = MutableStateFlow(false)
 
@@ -73,6 +97,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val snackbar = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
     init {
+        val pi = try {
+            application.packageManager.getPackageInfo(application.packageName, 0)
+        } catch (_: Exception) {
+            null
+        }
+        appVersionName = pi?.versionName ?: ""
+        appVersionCode = when {
+            pi == null -> 0L
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> pi.longVersionCode
+            else -> @Suppress("DEPRECATION") pi.versionCode.toLong()
+        }
         messages.value = loadMessages()
         refreshAll()
     }
@@ -181,12 +216,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         refreshAll(forceModels = true)
     }
 
-    fun saveConfig(githubToken: String, nvidiaApiKey: String, defaultModel: String) {
+    fun saveConfig(
+        githubToken: String,
+        nvidiaApiKey: String,
+        defaultModel: String,
+        openrouterApiKey: String = "",
+        geminiApiKey: String = "",
+        groqApiKey: String = "",
+        pollinationsApiKey: String = "",
+    ) {
         if (configSaving.value) return
         val gt = githubToken.trim()
         val nk = nvidiaApiKey.trim()
         val dm = defaultModel.trim()
-        if (gt.isEmpty() && nk.isEmpty() && dm.isEmpty()) {
+        val ork = openrouterApiKey.trim()
+        val gmk = geminiApiKey.trim()
+        val grqk = groqApiKey.trim()
+        val plk = pollinationsApiKey.trim()
+        if (gt.isEmpty() && nk.isEmpty() && dm.isEmpty() && ork.isEmpty() && gmk.isEmpty() && grqk.isEmpty() && plk.isEmpty()) {
             configMessage.value = "Nothing to save — fill at least one field."
             configMessageError.value = true
             return
@@ -201,6 +248,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     githubToken = gt.takeIf { it.isNotEmpty() },
                     nvidiaApiKey = nk.takeIf { it.isNotEmpty() },
                     defaultModel = dm.takeIf { it.isNotEmpty() },
+                    openrouterApiKey = ork.takeIf { it.isNotEmpty() },
+                    geminiApiKey = gmk.takeIf { it.isNotEmpty() },
+                    groqApiKey = grqk.takeIf { it.isNotEmpty() },
+                    pollinationsApiKey = plk.takeIf { it.isNotEmpty() },
                 )
                 val sb = StringBuilder("Saved to hub .env.")
                 if (r.githubLogin.isNotEmpty()) sb.append(" GitHub login: ${r.githubLogin}.")
@@ -213,7 +264,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     selectedModel.value = dm
                     prefs.edit().putString(KEY_MODEL, dm).apply()
                 }
-                if (nk.isNotEmpty()) {
+                if (nk.isNotEmpty() || ork.isNotEmpty() || gmk.isNotEmpty() || grqk.isNotEmpty() || plk.isNotEmpty()) {
                     loadModelsInternal(true)
                 } else {
                     pickValidModel()
@@ -225,6 +276,175 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 configSaving.value = false
             }
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Model health (ping & refresh)
+    // ------------------------------------------------------------------
+
+    fun refreshModelHealth() {
+        if (healthBusy.value) return
+        healthBusy.value = true
+        healthMessage.value = "Starting model ping…"
+        healthMessageError.value = false
+        viewModelScope.launch {
+            try {
+                var h = api.startModelHealth(hubUrl.value)
+                models.value = models.value.copy(health = h)
+                healthMessage.value = if (h.running) "Pinging ${h.total} models…" else "Pinging models…"
+                var ticks = 0
+                while (h.running && ticks < 100) {
+                    delay(1500)
+                    ticks += 1
+                    h = api.modelHealth(hubUrl.value)
+                    models.value = models.value.copy(health = h)
+                    healthMessage.value = "Pinging models… ${h.done}/${h.total}"
+                }
+                val m = api.models(hubUrl.value, force = true)
+                models.value = m
+                pickValidModel()
+                val okCount = m.health.results.values.count { it.ok }
+                val failCount = m.health.results.values.count { !it.ok }
+                healthMessage.value = if (m.health.results.isEmpty()) "No ping results yet."
+                else "Ping done: $okCount healthy, $failCount unreachable (removed from the chat list; still visible under All)."
+                healthMessageError.value = okCount == 0 && failCount > 0
+            } catch (e: Exception) {
+                healthMessage.value = e.message ?: "Model ping failed"
+                healthMessageError.value = true
+            } finally {
+                healthBusy.value = false
+            }
+        }
+    }
+
+    fun resetModelHealth() {
+        if (healthBusy.value) return
+        healthBusy.value = true
+        healthMessage.value = "Restoring all models…"
+        healthMessageError.value = false
+        viewModelScope.launch {
+            try {
+                api.resetModelHealth(hubUrl.value)
+                val m = api.models(hubUrl.value, force = true)
+                models.value = m
+                pickValidModel()
+                healthMessage.value = "Ping results cleared — every chat-capable model is back in the chat list."
+            } catch (e: Exception) {
+                healthMessage.value = e.message ?: "Could not reset model health"
+                healthMessageError.value = true
+            } finally {
+                healthBusy.value = false
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // In-app updates
+    // ------------------------------------------------------------------
+
+    fun checkForUpdate() {
+        if (updateChecking.value || updateDownloading.value) return
+        updateChecking.value = true
+        updateMessage.value = "Checking for updates…"
+        updateMessageError.value = false
+        viewModelScope.launch {
+            try {
+                val info = api.appUpdate(hubUrl.value, appVersionCode)
+                updateInfo.value = info
+                when {
+                    !info.ok -> {
+                        updateMessage.value = info.error.ifEmpty { "Could not check for updates." }
+                        updateMessageError.value = true
+                    }
+                    info.updateAvailable -> {
+                        val name = info.latestVersionName.ifEmpty { "new build" }
+                        updateMessage.value = "Update available: v$name (build ${info.latestVersionCode})" +
+                            (if (info.size > 0) " · ${fmtBytes(info.size)}" else "")
+                        updateMessageError.value = false
+                    }
+                    info.latestVersionCode > 0 -> {
+                        updateMessage.value = "You're on the latest version (v$appVersionName · build $appVersionCode)."
+                        updateMessageError.value = false
+                    }
+                    else -> {
+                        updateMessage.value = "Latest release has no version info yet — rebuild the app once, then check again."
+                        updateMessageError.value = false
+                    }
+                }
+            } catch (e: Exception) {
+                updateMessage.value = e.message ?: "Could not check for updates"
+                updateMessageError.value = true
+            } finally {
+                updateChecking.value = false
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val info = updateInfo.value ?: return
+        if (!info.updateAvailable || info.downloadUrl.isEmpty() || updateDownloading.value) return
+        val app = getApplication<Application>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !app.packageManager.canRequestPackageInstalls()) {
+            updateMessage.value = "Allow \"Install unknown apps\" for Zero-PC, come back and tap Download & install."
+            updateMessageError.value = true
+            try {
+                app.startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:${app.packageName}"),
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            } catch (_: Exception) {
+            }
+            return
+        }
+        updateDownloading.value = true
+        updateProgress.value = 0f
+        updateMessage.value = "Downloading update…"
+        updateMessageError.value = false
+        viewModelScope.launch {
+            try {
+                val dir = File(app.filesDir, "updates")
+                dir.mkdirs()
+                dir.listFiles()?.forEach { if (it.isFile) it.delete() }
+                val dest = File(dir, "zero-pc-${info.latestVersionCode}.apk")
+                api.downloadFile(info.downloadUrl, dest) { read, total ->
+                    updateProgress.value = if (total > 0) (read.toFloat() / total.toFloat()).coerceIn(0f, 1f) else -1f
+                }
+                if (dest.length() < 100_000L) throw Exception("Downloaded file looks too small to be the APK")
+                updateMessage.value = "Downloaded ${fmtBytes(dest.length())} — opening installer…"
+                launchInstaller(app, dest)
+            } catch (e: Exception) {
+                updateMessage.value = e.message ?: "Update download failed"
+                updateMessageError.value = true
+            } finally {
+                updateDownloading.value = false
+            }
+        }
+    }
+
+    private fun launchInstaller(app: Application, apk: File) {
+        try {
+            val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", apk)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                clipData = ClipData.newRawUri("apk", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            app.startActivity(intent)
+            updateMessage.value = "Opening installer — confirm Install to finish updating."
+            updateMessageError.value = false
+        } catch (e: Exception) {
+            updateMessage.value = "Could not open installer: ${e.message ?: "unknown"}. APK saved at ${apk.absolutePath}"
+            updateMessageError.value = true
+        }
+    }
+
+    private fun fmtBytes(bytes: Long): String = when {
+        bytes <= 0L -> ""
+        bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+        bytes >= 1024L -> String.format(Locale.US, "%.0f KB", bytes / 1024.0)
+        else -> "$bytes B"
     }
 
     // ------------------------------------------------------------------

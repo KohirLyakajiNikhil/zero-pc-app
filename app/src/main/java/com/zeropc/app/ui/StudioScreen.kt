@@ -363,6 +363,7 @@ fun StudioScreen(
             },
             onToggleAll = { vm.setShowAll(it) },
             onRefresh = { vm.loadModels(true) },
+            onPingModels = { vm.refreshModelHealth() },
             onDismiss = { showModelSheet = false },
         )
     }

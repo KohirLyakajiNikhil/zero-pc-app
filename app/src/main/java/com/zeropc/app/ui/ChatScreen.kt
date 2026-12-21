@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -79,6 +80,7 @@ import com.zeropc.app.ChatMessage
 import com.zeropc.app.ConnState
 import com.zeropc.app.ConnectionInfo
 import com.zeropc.app.data.ModelsInfo
+import java.util.Locale
 
 @Composable
 fun ChatScreen(
@@ -280,6 +282,7 @@ fun ChatScreen(
             },
             onToggleAll = { vm.setShowAll(it) },
             onRefresh = { vm.loadModels(true) },
+            onPingModels = { vm.refreshModelHealth() },
             onDismiss = { showModelSheet = false },
         )
     }
@@ -307,7 +310,7 @@ private fun ChatEmptyState(
         Text("How can I help?", style = MaterialTheme.typography.headlineMedium)
         Spacer(Modifier.height(5.dp))
         Text(
-            text = if (selectedModel.isNotEmpty()) "Powered by $selectedModel via NVIDIA Build"
+            text = if (selectedModel.isNotEmpty()) "Powered by $selectedModel"
             else "Pick a model above to start chatting",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -606,6 +609,19 @@ private fun TypingBubble(model: String) {
     }
 }
 
+private fun providerLabel(provider: String?): String = when (provider) {
+    "nvidia" -> "NVIDIA"
+    "openrouter" -> "OpenRouter"
+    "gemini" -> "Gemini"
+    "groq" -> "Groq"
+    "pollinations" -> "Pollinations"
+    null, "" -> "NVIDIA"
+    else -> provider
+}
+
+private fun formatPingMs(ms: Int): String =
+    if (ms >= 1000) String.format(Locale.US, "%.1fs", ms / 1000.0) else "$ms ms"
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModelPickerSheet(
@@ -616,6 +632,7 @@ fun ModelPickerSheet(
     onSelect: (String) -> Unit,
     onToggleAll: (Boolean) -> Unit,
     onRefresh: () -> Unit,
+    onPingModels: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -624,6 +641,8 @@ fun ModelPickerSheet(
         val base = if (showAll) models.all else models.chat
         if (query.isBlank()) base else base.filter { it.contains(query.trim(), ignoreCase = true) }
     }
+    val health = models.health
+    val running = health.running
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -644,6 +663,22 @@ fun ModelPickerSheet(
                     style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.weight(1f),
                 )
+                IconButton(onClick = onPingModels, enabled = !running && !loading) {
+                    if (running) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    } else {
+                        Icon(
+                            Icons.Rounded.Speed,
+                            contentDescription = "Ping models and refresh health",
+                            tint = if (loading) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                            else MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
                 IconButton(onClick = onRefresh) {
                     Icon(
                         Icons.Rounded.Refresh,
@@ -652,11 +687,55 @@ fun ModelPickerSheet(
                     )
                 }
             }
-            Text(
-                "${models.chat.size} chat models · ${models.all.size} total live from NVIDIA Build",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "${models.chat.size} chat models · ${models.all.size} total" +
+                        (if (models.unhealthy.isNotEmpty()) " · ${models.unhealthy.size} unreachable hidden" else ""),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                if (!running) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable(enabled = !loading, onClick = onPingModels)
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.Speed,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            "Ping & refresh",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            }
+            if (running) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Pinging models… ${health.done}/${health.total} — fast ones get added and sorted first, dead ones get removed automatically.",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else if (health.results.isNotEmpty()) {
+                val ok = health.results.values.count { it.ok }
+                val fail = health.results.values.count { !it.ok }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Last ping: $ok healthy, $fail unreachable. Unreachable models leave the chat list and come back when a ping succeeds.",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Spacer(Modifier.height(10.dp))
             OutlinedTextField(
                 value = query,
@@ -674,8 +753,8 @@ fun ModelPickerSheet(
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = if (showAll) "Showing all endpoints (including embedding / vision tools)"
-                    else "Showing chat-capable models",
+                    text = if (showAll) "Showing all endpoints (including embedding / vision tools and models hidden by ping)"
+                    else "Showing chat-capable models that passed the last ping",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
@@ -692,7 +771,7 @@ fun ModelPickerSheet(
             Spacer(Modifier.height(4.dp))
             if (list.isEmpty()) {
                 Text(
-                    text = if (loading) "Loading models…" else "No models match. Check the NVIDIA key in Settings or tap refresh.",
+                    text = if (loading) "Loading models…" else "No models match. Tap Ping & refresh, or add a provider key in Settings.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(vertical = 24.dp),
@@ -706,6 +785,11 @@ fun ModelPickerSheet(
                 ) {
                     items(list, key = { it }) { id ->
                         val isSelected = id == selected
+                        val meta = models.modelInfo[id]
+                        val hr = health.results[id]
+                        val pingOk = hr?.ok ?: meta?.healthy
+                        val pingMs = hr?.ms?.takeIf { it > 0 } ?: meta?.pingMs ?: 0
+                        val pingErr = hr?.error ?: meta?.pingError ?: ""
                         Surface(
                             onClick = { onSelect(id) },
                             shape = RoundedCornerShape(14.dp),
@@ -716,7 +800,7 @@ fun ModelPickerSheet(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Box(
@@ -724,8 +808,11 @@ fun ModelPickerSheet(
                                         .size(8.dp)
                                         .clip(CircleShape)
                                         .background(
-                                            if (isSelected) MaterialTheme.colorScheme.primary
-                                            else MaterialTheme.colorScheme.outline
+                                            when {
+                                                isSelected -> MaterialTheme.colorScheme.primary
+                                                pingOk == false -> ErrorColor
+                                                else -> MaterialTheme.colorScheme.outline
+                                            }
                                         )
                                 )
                                 Spacer(Modifier.width(10.dp))
@@ -739,11 +826,27 @@ fun ModelPickerSheet(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    if (id == models.default) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
-                                            "server default",
+                                            text = buildString {
+                                                append(providerLabel(meta?.provider))
+                                                if (meta?.free == true) append(" · free")
+                                                if (pingOk == true && pingMs > 0) append(" · ${formatPingMs(pingMs)}")
+                                                if (id == models.default) append(" · server default")
+                                            },
                                             fontSize = 10.5.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (pingOk == false) {
+                                        Text(
+                                            text = "unreachable on last ping" + (if (pingErr.isNotBlank()) " — ${pingErr.take(90)}" else ""),
+                                            fontSize = 10.sp,
+                                            color = ErrorColor,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                 }
