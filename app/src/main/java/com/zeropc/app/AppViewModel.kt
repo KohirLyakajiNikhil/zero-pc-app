@@ -33,6 +33,12 @@ data class ConnectionInfo(
     val latencyMs: Long = 0,
 )
 
+data class ConnectionError(
+    val time: Long,
+    val endpoint: String,
+    val message: String,
+)
+
 data class ChatMessage(
     val id: String,
     val role: String,
@@ -61,6 +67,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         prefs.getString(KEY_HUB_URL, null)?.takeIf { it.isNotBlank() } ?: DEFAULT_HUB_URL
     )
     val connection = MutableStateFlow(ConnectionInfo())
+    val lastConnectionError = MutableStateFlow<ConnectionError?>(null)
     val config = MutableStateFlow<HubConfig?>(null)
     val models = MutableStateFlow(ModelsInfo(emptyList(), emptyList(), "", 0, false))
     val modelsLoading = MutableStateFlow(false)
@@ -145,12 +152,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 loadConfigInternal()
                 refreshStatus(silent = true)
             } catch (e: Exception) {
+                val msg = e.message ?: "Connection failed"
                 connection.value = ConnectionInfo(
                     state = ConnState.OFFLINE,
-                    message = e.message ?: "Connection failed",
+                    message = msg,
+                )
+                lastConnectionError.value = ConnectionError(
+                    time = System.currentTimeMillis(),
+                    endpoint = hubUrl.value + "/health",
+                    message = msg,
                 )
             }
         }
+    }
+
+    fun clearConnectionError() {
+        lastConnectionError.value = null
     }
 
     private suspend fun loadConfigInternal() {
@@ -172,6 +189,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             models.value = m
             pickValidModel()
         } catch (e: Exception) {
+            lastConnectionError.value = ConnectionError(
+                time = System.currentTimeMillis(),
+                endpoint = hubUrl.value + "/api/models",
+                message = e.message ?: "failed to load models",
+            )
             snackbar.tryEmit("Models: ${e.message ?: "failed to load"}")
         } finally {
             modelsLoading.value = false
@@ -287,6 +309,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     pickValidModel()
                 }
             } catch (e: Exception) {
+                lastConnectionError.value = ConnectionError(
+                    time = System.currentTimeMillis(),
+                    endpoint = hubUrl.value + "/api/config",
+                    message = e.message ?: "Save failed",
+                )
                 configMessage.value = e.message ?: "Save failed"
                 configMessageError.value = true
             } finally {
@@ -326,6 +353,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 else "Ping done: $okCount healthy, $failCount unreachable (removed from the chat list; still visible under All)."
                 healthMessageError.value = okCount == 0 && failCount > 0
             } catch (e: Exception) {
+                lastConnectionError.value = ConnectionError(
+                    time = System.currentTimeMillis(),
+                    endpoint = hubUrl.value + "/api/models/health/refresh",
+                    message = e.message ?: "Model ping failed",
+                )
                 healthMessage.value = e.message ?: "Model ping failed"
                 healthMessageError.value = true
             } finally {
@@ -347,6 +379,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 pickValidModel()
                 healthMessage.value = "Ping results cleared — every chat-capable model is back in the chat list."
             } catch (e: Exception) {
+                lastConnectionError.value = ConnectionError(
+                    time = System.currentTimeMillis(),
+                    endpoint = hubUrl.value + "/api/models/health/reset",
+                    message = e.message ?: "Could not reset model health",
+                )
                 healthMessage.value = e.message ?: "Could not reset model health"
                 healthMessageError.value = true
             } finally {
@@ -390,6 +427,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             } catch (e: Exception) {
+                lastConnectionError.value = ConnectionError(
+                    time = System.currentTimeMillis(),
+                    endpoint = hubUrl.value + "/api/app/update",
+                    message = e.message ?: "Could not check for updates",
+                )
                 updateMessage.value = e.message ?: "Could not check for updates"
                 updateMessageError.value = true
             } finally {
@@ -466,6 +508,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 messages.value = messages.value + reply
             } catch (e: Exception) {
+                lastConnectionError.value = ConnectionError(
+                    time = System.currentTimeMillis(),
+                    endpoint = hubUrl.value + "/api/chat",
+                    message = e.message ?: "Request failed",
+                )
                 messages.value = messages.value + ChatMessage(
                     id = UUID.randomUUID().toString(),
                     role = "assistant",
@@ -572,6 +619,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 githubStatus.value = api.githubStatus(hubUrl.value)
                 statusError.value = ""
             } catch (e: Exception) {
+                lastConnectionError.value = ConnectionError(
+                    time = System.currentTimeMillis(),
+                    endpoint = hubUrl.value + "/api/github/status",
+                    message = e.message ?: "Could not load GitHub status",
+                )
                 statusError.value = e.message ?: "Could not load GitHub status"
             } finally {
                 statusLoading.value = false
@@ -605,6 +657,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     statusError.value = ""
                 }
             } catch (e: Exception) {
+                lastConnectionError.value = ConnectionError(
+                    time = System.currentTimeMillis(),
+                    endpoint = hubUrl.value + "/api/github/trigger",
+                    message = e.message ?: "Trigger failed",
+                )
                 snackbar.tryEmit(e.message ?: "Trigger failed")
                 actionBusy.value = ""
             }
@@ -697,6 +754,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     chars = r.html.length,
                 )
             } catch (e: Exception) {
+                lastConnectionError.value = ConnectionError(
+                    time = System.currentTimeMillis(),
+                    endpoint = hubUrl.value + "/api/website/generate",
+                    message = e.message ?: "Generation failed",
+                )
                 val msg = e.message ?: "Generation failed"
                 studioMessage.value = msg
                 studioMessageError.value = true
@@ -739,6 +801,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     persistStudio()
                 }
             } catch (e: Exception) {
+                lastConnectionError.value = ConnectionError(
+                    time = System.currentTimeMillis(),
+                    endpoint = hubUrl.value + "/api/website/current",
+                    message = e.message ?: "Could not load current site",
+                )
                 studioMessage.value = e.message ?: "Could not load current site"
                 studioMessageError.value = true
             } finally {
@@ -774,6 +841,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 persistStudio()
                 refreshStatus(silent = true)
             } catch (e: Exception) {
+                lastConnectionError.value = ConnectionError(
+                    time = System.currentTimeMillis(),
+                    endpoint = hubUrl.value + "/api/website/deploy",
+                    message = e.message ?: "Deploy failed",
+                )
                 studioMessage.value = e.message ?: "Deploy failed"
                 studioMessageError.value = true
             } finally {

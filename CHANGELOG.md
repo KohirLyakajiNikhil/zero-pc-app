@@ -5,6 +5,17 @@ Every released version has a section here. CI copies the matching section into
 the `latest-dev` GitHub release body, and the hub returns it from
 `/api/app/update` so the app can show "What's new" before you update.
 
+## [1.5.0] - 2026-12-22
+
+### New
+- **Connection error tracking** — every failed hub request (chat, website, models, status, updates) is recorded with the endpoint, timestamp and error message so you can see exactly what went wrong when the connection drops. Tap the error to clear it.
+- **Agent output now shows done vs failed actions** — when the dev agent runs GitHub/VM tools, successful actions are marked ✓ and failed ones ✗, with a clear "ask me to continue" prompt if work is still pending after the step limit.
+
+### Improved
+- Hub request logging middleware logs every incoming request (client IP, method, path, status, duration) on the VM for diagnostics.
+- Website generation error messages now include which hub endpoint failed.
+- Better model guidance: prefer `kilo/upstage/solar-mini-4-5-free`, `kilo/kilo-auto/free` or `kilo/nvidia/nemotron-3.5-lightning:free` for website generation — large VLM models can time out on long HTML.
+
 ## [1.4.0] - 2026-12-21
 
 ### New
