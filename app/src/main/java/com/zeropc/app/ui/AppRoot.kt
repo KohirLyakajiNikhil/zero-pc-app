@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
@@ -127,6 +128,7 @@ fun AppRoot(vm: AppViewModel) {
             TabItem("Chat", Icons.Rounded.ChatBubbleOutline),
             TabItem("Build", Icons.Rounded.Build),
             TabItem("Studio", Icons.Rounded.AutoAwesome),
+            TabItem("Cloud", Icons.Rounded.Cloud),
             TabItem("Settings", Icons.Rounded.Tune),
         )
     }
@@ -150,7 +152,7 @@ fun AppRoot(vm: AppViewModel) {
                 ZeroTopBar(
                     connection = connection,
                     onRetry = { vm.refreshAll() },
-                    onSettings = { tab = 3 },
+                    onSettings = { tab = 4 },
                 )
                 AnimatedContent(
                     targetState = tab,
@@ -198,6 +200,10 @@ fun AppRoot(vm: AppViewModel) {
                             message = studioMessage,
                             messageError = studioMessageError,
                             onOpenUrl = openUrl,
+                        )
+                        3 -> CloudScreen(
+                            vm = vm,
+                            connection = connection,
                         )
                         else -> SettingsScreen(
                             vm = vm,

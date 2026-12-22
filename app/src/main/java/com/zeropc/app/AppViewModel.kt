@@ -9,9 +9,12 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.zeropc.app.data.AgentStep
 import com.zeropc.app.data.ChatTurn
+import com.zeropc.app.data.GcpInstance
+import com.zeropc.app.data.GcpStatus
 import com.zeropc.app.data.GithubStatus
 import com.zeropc.app.data.HubClient
 import com.zeropc.app.data.HubConfig
+import com.zeropc.app.data.HubProject
 import com.zeropc.app.data.ModelsInfo
 import com.zeropc.app.data.UpdateInfo
 import kotlinx.coroutines.delay
@@ -63,9 +66,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences("zero_pc_prefs", Context.MODE_PRIVATE)
     private val api = HubClient()
 
-    val hubUrl = MutableStateFlow(
-        prefs.getString(KEY_HUB_URL, null)?.takeIf { it.isNotBlank() } ?: DEFAULT_HUB_URL
-    )
+    private val initialHubUrl: String = run {
+        val saved = prefs.getString(KEY_HUB_URL, null)?.trim().orEmpty()
+        if (saved.isEmpty()) {
+            DEFAULT_HUB_URL
+        } else if (saved.contains("100.119.54.34") || saved.contains("34.4.214.180")) {
+            // v1.6.0 moved the hub to the new VM (100.85.40.17); migrate old saved URLs automatically.
+            prefs.edit().putString(KEY_HUB_URL, DEFAULT_HUB_URL).apply()
+            DEFAULT_HUB_URL
+        } else {
+            saved
+        }
+    }
+    val hubUrl = MutableStateFlow(initialHubUrl)
     val connection = MutableStateFlow(ConnectionInfo())
     val lastConnectionError = MutableStateFlow<ConnectionError?>(null)
     val config = MutableStateFlow<HubConfig?>(null)
@@ -107,6 +120,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val studioBusy = MutableStateFlow("")
     val studioMessage = MutableStateFlow("")
     val studioMessageError = MutableStateFlow(false)
+
+    // GCP cloud resources
+    val gcpStatus = MutableStateFlow<GcpStatus?>(null)
+    val gcpLoading = MutableStateFlow(false)
+    val gcpError = MutableStateFlow("")
+    val gcpActionBusy = MutableStateFlow("")
+    val gcpMessage = MutableStateFlow("")
+    val gcpMessageError = MutableStateFlow(false)
+
+    // Custom projects created from chat (built/deployed on the VM)
+    val projects = MutableStateFlow<List<HubProject>>(emptyList())
+    val projectsLoading = MutableStateFlow(false)
+    val projectsError = MutableStateFlow("")
+    val projectBusy = MutableStateFlow("")
+    val projectMessage = MutableStateFlow("")
+    val projectMessageError = MutableStateFlow(false)
 
     val snackbar = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
@@ -249,6 +278,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         config.value = null
         githubStatus.value = null
         configMessage.value = ""
+        gcpStatus.value = null
+        gcpError.value = ""
+        gcpMessage.value = ""
+        projects.value = emptyList()
+        projectsError.value = ""
+        projectMessage.value = ""
         refreshAll(forceModels = true)
     }
 
@@ -902,6 +937,266 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ------------------------------------------------------------------
+    // GCP cloud resources
+    // ------------------------------------------------------------------
+
+    fun refreshGcp(silent: Boolean = false) {
+        if (gcpLoading.value) return
+        gcpLoading.value = true
+        if (!silent) gcpError.value = ""
+        viewModelScope.launch {
+            try {
+                gcpStatus.value = api.gcpStatus(hubUrl.value)
+                gcpError.value = ""
+            } catch (e: Exception) {
+                lastConnectionError.value = ConnectionError(
+                    time = System.currentTimeMillis(),
+                    endpoint = hubUrl.value + "/api/gcp/status",
+                    message = e.message ?: "Could not load GCP instances",
+                )
+                gcpError.value = e.message ?: "Could not load GCP instances"
+            } finally {
+                gcpLoading.value = false
+            }
+        }
+    }
+
+    fun gcpInstanceAction(instance: GcpInstance, action: String) {
+        if (gcpActionBusy.value.isNotEmpty()) return
+        gcpActionBusy.value = "${instance.name}:$action"
+        gcpMessage.value = ""
+        gcpMessageError.value = false
+        viewModelScope.launch {
+            val verb = action.replaceFirstChar { it.uppercase() }
+            try {
+                val r = api.gcpAction(hubUrl.value, instance.name, instance.zone, action)
+                gcpMessage.value = r.message.ifEmpty { "$verb requested for ${instance.name}…" }
+                val target = when (action) {
+                    "start", "resume", "reset" -> "RUNNING"
+                    "stop" -> "TERMINATED"
+                    "suspend" -> "SUSPENDED"
+                    else -> ""
+                }
+                // A reset keeps the instance RUNNING, so wait a couple of polls before declaring success.
+                val minTicks = if (action == "reset") 2 else 1
+                var done = false
+                var ticks = 0
+                while (!done && ticks < 20) {
+                    delay(4000)
+                    ticks += 1
+                    val st = api.gcpStatus(hubUrl.value)
+                    gcpStatus.value = st
+                    gcpError.value = ""
+                    val cur = st.instances.firstOrNull { it.name == instance.name }?.status.orEmpty().uppercase()
+                    if (ticks >= minTicks && target.isNotEmpty() && cur == target) done = true
+                    gcpMessage.value = when {
+                        done -> "${instance.name} is now ${statusWord(target)}."
+                        action == "reset" -> "Resetting ${instance.name}…"
+                        else -> "${instance.name}: status ${cur.ifEmpty { "unknown" }} — waiting for $action to finish…"
+                    }
+                }
+                if (!done) {
+                    gcpMessage.value = "${instance.name}: $verb is still in progress — refresh again in a moment."
+                }
+            } catch (e: Exception) {
+                lastConnectionError.value = ConnectionError(
+                    time = System.currentTimeMillis(),
+                    endpoint = hubUrl.value + "/api/gcp/instance/action",
+                    message = e.message ?: "Action failed",
+                )
+                gcpMessage.value = e.message ?: "Action failed"
+                gcpMessageError.value = true
+            } finally {
+                gcpActionBusy.value = ""
+            }
+        }
+    }
+
+    private fun statusWord(status: String): String = when (status.uppercase()) {
+        "RUNNING" -> "running"
+        "TERMINATED", "STOPPED" -> "stopped"
+        "STOPPING" -> "stopping"
+        "STAGING", "PROVISIONING" -> "starting"
+        "SUSPENDED" -> "suspended"
+        "SUSPENDING" -> "suspending"
+        "RESUMING" -> "resuming"
+        "REPAIRING" -> "repairing"
+        "" -> "unknown"
+        else -> status.lowercase()
+    }
+
+    // ------------------------------------------------------------------
+    // Custom hub projects (new Android / fullstack web apps)
+    // ------------------------------------------------------------------
+
+    fun refreshProjects(silent: Boolean = false) {
+        if (projectsLoading.value) return
+        projectsLoading.value = true
+        if (!silent) projectsError.value = ""
+        viewModelScope.launch {
+            try {
+                projects.value = api.projects(hubUrl.value)
+                projectsError.value = ""
+            } catch (e: Exception) {
+                lastConnectionError.value = ConnectionError(
+                    time = System.currentTimeMillis(),
+                    endpoint = hubUrl.value + "/api/projects",
+                    message = e.message ?: "Could not load projects",
+                )
+                projectsError.value = e.message ?: "Could not load projects"
+            } finally {
+                projectsLoading.value = false
+            }
+        }
+    }
+
+    fun buildHubProject(name: String) {
+        if (projectBusy.value.isNotEmpty()) return
+        projectBusy.value = "build:$name"
+        projectMessage.value = "Starting Android release build for $name on the VM…"
+        projectMessageError.value = false
+        viewModelScope.launch {
+            try {
+                api.buildProject(hubUrl.value, name)
+                var finished = false
+                var ticks = 0
+                var okPolls = 0
+                while (!finished && ticks < 240) {
+                    delay(4000)
+                    ticks += 1
+                    val list = api.projects(hubUrl.value)
+                    projects.value = list
+                    projectsError.value = ""
+                    val p = list.firstOrNull { it.name == name }
+                    val b = p?.build
+                    val apk = p?.apk
+                    if (b == null) {
+                        finished = true
+                        if (apk != null) {
+                            projectMessage.value = "$name: ${apk.name} is ready to download."
+                            projectMessageError.value = false
+                        } else {
+                            projectMessage.value = "$name: build state was lost (the hub may have restarted) — start the build again."
+                            projectMessageError.value = true
+                        }
+                    } else if (b.running) {
+                        projectMessage.value = "$name: ${b.stage.ifEmpty { "building" }}…" +
+                            (if (b.versionName.isNotEmpty()) " v${b.versionName} (build ${b.versionCode})" else "")
+                    } else if (b.ok) {
+                        if (apk == null && okPolls < 4) {
+                            // The release asset can take a moment to show up on GitHub after the upload.
+                            okPolls += 1
+                            projectMessage.value = "$name built — waiting for the release link…"
+                        } else {
+                            finished = true
+                            if (apk != null) {
+                                projectMessage.value = "$name built — ${apk.name} is ready to download" +
+                                    (if (apk.size > 0) " (${fmtBytes(apk.size)})" else "") + "."
+                                projectMessageError.value = false
+                            } else {
+                                projectMessage.value = "$name built, but the GitHub release link hasn't appeared yet — tap refresh in a moment."
+                                projectMessageError.value = true
+                            }
+                        }
+                    } else if (b.error.isNotBlank()) {
+                        finished = true
+                        projectMessage.value = "Build failed: ${b.error.take(400)}"
+                        projectMessageError.value = true
+                    } else {
+                        finished = true
+                        projectMessage.value = if (apk != null) "$name: ${apk.name} is ready to download." else "$name: build finished."
+                        projectMessageError.value = apk == null
+                    }
+                }
+                if (!finished) {
+                    projectMessage.value = "$name is still building on the VM — this can take a few minutes. Tap refresh to check again."
+                    projectMessageError.value = false
+                }
+            } catch (e: Exception) {
+                lastConnectionError.value = ConnectionError(
+                    time = System.currentTimeMillis(),
+                    endpoint = hubUrl.value + "/api/projects/build",
+                    message = e.message ?: "Build failed",
+                )
+                projectMessage.value = e.message ?: "Build failed"
+                projectMessageError.value = true
+                try {
+                    projects.value = api.projects(hubUrl.value)
+                } catch (_: Exception) {
+                }
+            } finally {
+                projectBusy.value = ""
+            }
+        }
+    }
+
+    fun deployHubProject(name: String) {
+        if (projectBusy.value.isNotEmpty()) return
+        projectBusy.value = "deploy:$name"
+        projectMessage.value = "Syncing $name on the VM and starting its service…"
+        projectMessageError.value = false
+        viewModelScope.launch {
+            try {
+                val r = api.deployWebProject(hubUrl.value, name)
+                val ok = r.ok && r.active == "active"
+                projectMessage.value = if (ok) {
+                    "$name is live at ${r.url}" + (if (r.httpStatus > 0) " (HTTP ${r.httpStatus})" else "") + "."
+                } else {
+                    "$name: ${r.note.ifEmpty { "service is ${r.active.ifEmpty { "unknown" }}" }}"
+                }
+                projectMessageError.value = !ok
+                try {
+                    projects.value = api.projects(hubUrl.value)
+                    projectsError.value = ""
+                } catch (_: Exception) {
+                }
+            } catch (e: Exception) {
+                lastConnectionError.value = ConnectionError(
+                    time = System.currentTimeMillis(),
+                    endpoint = hubUrl.value + "/api/projects/web/deploy",
+                    message = e.message ?: "Deploy failed",
+                )
+                projectMessage.value = e.message ?: "Deploy failed"
+                projectMessageError.value = true
+                try {
+                    projects.value = api.projects(hubUrl.value)
+                } catch (_: Exception) {
+                }
+            } finally {
+                projectBusy.value = ""
+            }
+        }
+    }
+
+    fun stopHubProject(name: String) {
+        if (projectBusy.value.isNotEmpty()) return
+        projectBusy.value = "stop:$name"
+        projectMessage.value = "Stopping $name…"
+        projectMessageError.value = false
+        viewModelScope.launch {
+            try {
+                val r = api.stopWebProject(hubUrl.value, name)
+                projectMessage.value = if (r.ok) "$name stopped." else "$name: ${r.error.ifEmpty { "could not stop the service" }}"
+                projectMessageError.value = !r.ok
+                try {
+                    projects.value = api.projects(hubUrl.value)
+                } catch (_: Exception) {
+                }
+            } catch (e: Exception) {
+                lastConnectionError.value = ConnectionError(
+                    time = System.currentTimeMillis(),
+                    endpoint = hubUrl.value + "/api/projects/web/stop",
+                    message = e.message ?: "Stop failed",
+                )
+                projectMessage.value = e.message ?: "Stop failed"
+                projectMessageError.value = true
+            } finally {
+                projectBusy.value = ""
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
     // Preferences
     // ------------------------------------------------------------------
 
@@ -911,7 +1206,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
-        const val DEFAULT_HUB_URL = "http://100.119.54.34:8000"
+        const val DEFAULT_HUB_URL = "http://100.85.40.17:8000"
         private const val KEY_HUB_URL = "hub_url"
         private const val KEY_MODEL = "selected_model"
         private const val KEY_SHOW_ALL = "show_all_models"

@@ -642,7 +642,7 @@ fun SettingsScreen(
             }
             Spacer(Modifier.height(10.dp))
             Text(
-                text = "Your pocket command center for a headless cloud setup: the tiny GCP VM only runs Tailscale and the Zero-PC hub. NVIDIA Build plus keyless free models (Kilo Gateway, Free.ai) and optional free providers (OpenRouter, Gemini, Groq, Pollinations) handle AI inference, GitHub Actions builds the Android APKs, and the VM serves your website at /site/. In Chat the hub's built-in agent can inspect your GitHub repos and VM, commit code, trigger builds and hand you APK links.",
+                text = "Your pocket command center for a headless cloud setup: the GCP VM runs Tailscale, the Zero-PC hub, an Android release builder and fullstack web hosting. NVIDIA Build plus keyless free models (Kilo Gateway, Free.ai) and optional free providers (OpenRouter, Gemini, Groq, Pollinations) handle AI inference, GitHub Actions builds the built-in Android APKs, and the VM serves your website at /site/. In Chat the built-in agent can run VM commands, inspect your GitHub repos, commit code, trigger builds, create and deploy new Android/fullstack apps with APK links, and manage GCP instances — the Cloud tab gives you VM start/stop/reset controls too.",
                 style = MaterialTheme.typography.bodySmall,
                 color = hc.onSurfaceVariant,
             )

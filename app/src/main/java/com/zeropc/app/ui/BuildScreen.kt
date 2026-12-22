@@ -44,10 +44,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.zeropc.app.AppViewModel
 import com.zeropc.app.ConnState
 import com.zeropc.app.ConnectionInfo
 import com.zeropc.app.data.GithubStatus
+import com.zeropc.app.data.HubProject
 import com.zeropc.app.data.ReleaseAsset
 import com.zeropc.app.data.RunInfo
 import kotlinx.coroutines.delay
@@ -83,8 +85,18 @@ fun BuildScreen(
     actionBusy: String,
     onOpenUrl: (String) -> Unit,
 ) {
+    val projects by vm.projects.collectAsStateWithLifecycle()
+    val projectsLoading by vm.projectsLoading.collectAsStateWithLifecycle()
+    val projectsError by vm.projectsError.collectAsStateWithLifecycle()
+    val projectBusy by vm.projectBusy.collectAsStateWithLifecycle()
+    val projectMessage by vm.projectMessage.collectAsStateWithLifecycle()
+    val projectMessageError by vm.projectMessageError.collectAsStateWithLifecycle()
+
     LaunchedEffect(connection.state) {
-        if (connection.state == ConnState.ONLINE) vm.refreshStatus(silent = true)
+        if (connection.state == ConnState.ONLINE) {
+            vm.refreshStatus(silent = true)
+            vm.refreshProjects(silent = true)
+        }
     }
     val active = listOfNotNull(status?.app, status?.web, status?.controller)
         .any { it.status == "queued" || it.status == "in_progress" }
@@ -93,6 +105,15 @@ fun BuildScreen(
             while (isActive) {
                 delay(5000)
                 vm.refreshStatus(silent = true)
+            }
+        }
+    }
+    val projectBuilding = projects.any { it.build?.running == true }
+    LaunchedEffect(projectBuilding, connection.state) {
+        if (connection.state == ConnState.ONLINE && projectBuilding) {
+            while (isActive) {
+                delay(4000)
+                vm.refreshProjects(silent = true)
             }
         }
     }
@@ -109,7 +130,7 @@ fun BuildScreen(
             Box(Modifier.weight(1f)) {
                 ScreenTitle(
                     title = "Build & Ship",
-                    subtitle = "Trigger GitHub Actions, grab APKs and deploy your site — all from the phone.",
+                    subtitle = "Trigger builds, grab APKs and deploy your apps and site — all from the phone.",
                 )
             }
             IconButton(
@@ -325,12 +346,317 @@ fun BuildScreen(
             )
         }
 
+        // 4 — Custom projects (created from chat, built/deployed on the VM)
+        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "Custom projects",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "New Android & fullstack web apps created from Chat, built and hosted on your hub VM.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            IconButton(
+                onClick = { vm.refreshProjects() },
+                enabled = connection.state == ConnState.ONLINE,
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape),
+            ) {
+                if (projectsLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                } else {
+                    Icon(
+                        Icons.Rounded.Refresh,
+                        contentDescription = "Refresh custom projects",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        if (projectsError.isNotBlank()) {
+            GlassCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = ErrorColor,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = projectsError,
+                        color = ErrorColor,
+                        fontSize = 13.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    StatusPill(
+                        text = "Retry",
+                        color = MaterialTheme.colorScheme.primary,
+                        showDot = false,
+                        modifier = Modifier.clickable { vm.refreshProjects() },
+                    )
+                }
+            }
+        }
+
+        if (projectMessage.isNotBlank()) {
+            GlassCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
+                Text(
+                    text = projectMessage,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    color = if (projectMessageError) ErrorColor else MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+
+        if (projects.isEmpty()) {
+            if (projectsLoading) {
+                GlassCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            "Loading custom projects…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            } else {
+                GlassCard(Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "No custom projects yet",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Open Chat and ask, for example: \"Create an Android app called Notes with a counter and dark theme, then build the APK\" or \"Create a fullstack web app for habit tracking and deploy it live\". New apps show up here with Build, Download and Deploy buttons.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        projects.forEach { project ->
+            CustomProjectCard(
+                project = project,
+                canAct = connection.state == ConnState.ONLINE && actionBusy.isEmpty() && projectBusy.isEmpty(),
+                projectBusy = projectBusy,
+                onBuild = { vm.buildHubProject(project.name) },
+                onDeploy = { vm.deployHubProject(project.name) },
+                onStop = { vm.stopHubProject(project.name) },
+                onOpenUrl = onOpenUrl,
+            )
+        }
+
         Text(
-            text = "GitHub-hosted runners on public repos are free — builds usually finish in 2–4 minutes.",
+            text = "GitHub-hosted runners on public repos are free — CI builds usually finish in 2–4 minutes. Custom Android projects build on your hub VM with their own release keystore.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
         )
+    }
+}
+
+@Composable
+private fun CustomProjectCard(
+    project: HubProject,
+    canAct: Boolean,
+    projectBusy: String,
+    onBuild: () -> Unit,
+    onDeploy: () -> Unit,
+    onStop: () -> Unit,
+    onOpenUrl: (String) -> Unit,
+) {
+    val isAndroid = project.type == "android"
+    val build = project.build
+    val apk = project.apk
+    val neutral = MaterialTheme.colorScheme.onSurfaceVariant
+    val pill = if (isAndroid) {
+        when {
+            build?.running == true -> RunPill("Building…", WarnColor)
+            build?.ok == true -> RunPill("Built", SuccessColor)
+            build != null && build.error.isNotBlank() -> RunPill("Failed", ErrorColor)
+            apk != null -> RunPill("APK ready", SuccessColor)
+            else -> RunPill("Not built", neutral)
+        }
+    } else {
+        if (project.serviceActive) RunPill("Live", SuccessColor) else RunPill("Stopped", neutral)
+    }
+
+    GlassCard(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            GradientIconBox(icon = if (isAndroid) Icons.Rounded.Smartphone else Icons.Rounded.Language)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = project.title.ifBlank { project.name },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = project.name + " · " + if (isAndroid) "Android release APK · VM build" else "Node fullstack · VM service",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            StatusPill(text = pill.label, color = pill.color)
+        }
+        if (project.description.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = project.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+
+        if (isAndroid) {
+            val building = build?.running == true
+            if (building && build != null) {
+                Text(
+                    text = "Building on the VM" +
+                        (if (build.versionName.isNotBlank()) " · v${build.versionName} (build ${build.versionCode})" else "") +
+                        " · stage: ${build.stage.ifEmpty { "working" }}…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = WarnColor,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.height(8.dp))
+            } else if (build != null && build.error.isNotBlank()) {
+                Text(
+                    text = "Build failed: ${build.error.take(500)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ErrorColor,
+                    maxLines = 6,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(8.dp))
+            } else if (apk != null) {
+                val apkSize = formatBytes(apk.size)
+                val whenText = relativeTime(apk.publishedAt)
+                Text(
+                    text = "Signed release ${apk.name}" +
+                        (if (apkSize.isNotEmpty()) " · $apkSize" else "") +
+                        (if (whenText.isNotBlank()) " · $whenText" else "") +
+                        " — installs over older builds (same project key).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+            } else {
+                Text(
+                    text = "No APK yet — build the signed release on the VM, then download it here.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GradientButton(
+                    text = if (apk != null) "Rebuild APK" else "Build APK",
+                    onClick = onBuild,
+                    enabled = canAct && !building,
+                    loading = projectBusy == "build:${project.name}" || building,
+                    icon = Icons.Rounded.Bolt,
+                    modifier = Modifier.weight(1f),
+                )
+                if (apk != null) {
+                    GhostButton(
+                        text = "Download APK",
+                        onClick = { onOpenUrl(apk.downloadUrl) },
+                        icon = Icons.Rounded.Download,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        } else {
+            val live = project.serviceActive && project.url.isNotBlank()
+            Text(
+                text = when {
+                    live -> "Live at ${project.url}"
+                    project.url.isNotBlank() -> "Deploys as a systemd service at ${project.url} (currently stopped)."
+                    else -> "No port assigned yet — deploy to start the service."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (live) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = if (live) FontWeight.Medium else FontWeight.Normal,
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GradientButton(
+                    text = if (live) "Redeploy live" else "Deploy live",
+                    onClick = onDeploy,
+                    enabled = canAct,
+                    loading = projectBusy == "deploy:${project.name}",
+                    icon = Icons.Rounded.RocketLaunch,
+                    modifier = Modifier.weight(1f),
+                )
+                if (live) {
+                    GhostButton(
+                        text = "Open live",
+                        onClick = { onOpenUrl(project.url) },
+                        icon = Icons.Rounded.OpenInNew,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            if (project.serviceActive) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = if (projectBusy == "stop:${project.name}") "Stopping service…" else "Stop service",
+                    color = if (canAct) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(enabled = canAct) { onStop() }
+                        .padding(vertical = 4.dp, horizontal = 2.dp),
+                )
+            }
+        }
+
+        if (project.repoUrl.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "View repo on GitHub →",
+                color = MaterialTheme.colorScheme.primary,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { onOpenUrl(project.repoUrl) }
+                    .padding(vertical = 3.dp),
+            )
+        }
     }
 }
 

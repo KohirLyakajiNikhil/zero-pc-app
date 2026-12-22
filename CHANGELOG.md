@@ -5,6 +5,24 @@ Every released version has a section here. CI copies the matching section into
 the `latest-dev` GitHub release body, and the hub returns it from
 `/api/app/update` so the app can show "What's new" before you update.
 
+## [1.6.0] - 2026-12-22
+
+### New
+- **New hub by default** — the app now connects to the new Zero-PC hub VM at `http://100.85.40.17:8000` (Tailscale). Saved hub URLs pointing at the old VM are migrated automatically; custom URLs you entered are kept.
+- **Cloud tab — manage GCP from your phone** — see every Compute Engine instance in the project (status, machine type, zone, internal/external IP, age) and start, stop, reset, suspend or resume other VMs with confirmation dialogs and live status polling. The hub's own VM is protected from stop/reset/suspend so the phone can't cut itself off.
+- **Create new apps from Chat** — the hub agent now has VM power: `run_vm_command` runs bash on the VM (apt, systemd logs, Docker, Node, Android SDK/Gradle, gh, gcloud), `create_project` scaffolds a new GitHub repo from a Jetpack Compose Android template or a zero-dependency Node fullstack web template, `build_project` builds a signed release APK on the VM with the project's own keystore (outside git) and uploads it to the repo's `latest-dev` release, and `deploy_web_project` / `stop_web_project` run web apps as systemd services bound to the Tailscale IP.
+- **Custom projects in Build tab** — apps created from chat appear in Build with status, Build/Rebuild APK, Download APK (opens in browser), Deploy live / Open live / Stop service and repo links. Custom Android builds are followed live while they run on the VM.
+
+### Improved
+- Hub v3.6: dev agent can take up to 10 steps / 24 tool calls per request, `get_vm_status` includes RAM/disk/load/services/installed tooling and custom project names, and repo tools work with every custom project repo.
+- Build tab refreshes GitHub Actions status and custom project builds automatically while work is running.
+- Settings → About describes the new hub VM, GCP controls and app-building powers.
+
+### Security
+- VM shell tool scrubs API keys/tokens from output and refuses `.env`, keystores, gcloud credential files, stopping/restarting the hub service, killing the hub process, reboots and destructive disk commands.
+- GCP actions use the VM's service account (`roles/compute.instanceAdmin.v1`); stop/reset/suspend on the hub VM are blocked in both the API and the agent tool, and the Cloud tab hides them.
+- Same private release signing key and browser-handoff updates: no in-app APK downloads, no installer launching, no `REQUEST_INSTALL_PACKAGES`.
+
 ## [1.5.0] - 2026-12-22
 
 ### New

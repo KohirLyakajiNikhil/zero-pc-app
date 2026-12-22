@@ -172,6 +172,82 @@ data class WebsiteDeployResult(
     val githubError: String,
 )
 
+data class GcpInstance(
+    val name: String,
+    val zone: String,
+    val status: String,
+    val machineType: String,
+    val internalIp: String,
+    val externalIp: String,
+    val creationTimestamp: String,
+    val self: Boolean,
+)
+
+data class GcpStatus(
+    val ok: Boolean,
+    val project: String,
+    val zone: String,
+    val defaultInstance: String,
+    val instances: List<GcpInstance>,
+    val error: String = "",
+)
+
+data class GcpActionResult(
+    val ok: Boolean,
+    val name: String,
+    val action: String,
+    val zone: String,
+    val message: String,
+    val operation: String,
+)
+
+data class ProjectBuildState(
+    val running: Boolean = false,
+    val ok: Boolean = false,
+    val stage: String = "",
+    val error: String = "",
+    val logTail: String = "",
+    val versionName: String = "",
+    val versionCode: Int = 0,
+)
+
+data class ProjectApk(
+    val name: String,
+    val size: Long,
+    val downloadUrl: String,
+    val publishedAt: String,
+    val releaseUrl: String,
+)
+
+data class HubProject(
+    val name: String,
+    val repo: String,
+    val type: String,
+    val title: String,
+    val description: String,
+    val packageName: String,
+    val port: Int,
+    val url: String,
+    val serviceActive: Boolean,
+    val apk: ProjectApk?,
+    val build: ProjectBuildState?,
+    val repoUrl: String,
+)
+
+data class WebDeployResult(
+    val ok: Boolean,
+    val url: String,
+    val active: String,
+    val httpStatus: Int,
+    val note: String,
+)
+
+data class WebStopResult(
+    val ok: Boolean,
+    val active: String,
+    val error: String,
+)
+
 private fun JSONObject.str(key: String): String {
     val v = opt(key)
     return if (v == null || v == JSONObject.NULL) "" else v.toString()
@@ -588,5 +664,146 @@ class HubClient {
 
     suspend fun currentWebsite(baseUrl: String): String = withContext(Dispatchers.IO) {
         execute("GET", "${base(baseUrl)}/api/website/current").str("html")
+    }
+
+    // ------------------------------------------------------------------
+    // GCP resource management
+    // ------------------------------------------------------------------
+
+    suspend fun gcpStatus(baseUrl: String): GcpStatus = withContext(Dispatchers.IO) {
+        val o = execute("GET", "${base(baseUrl)}/api/gcp/status")
+        val instances = ArrayList<GcpInstance>()
+        val arr = o.optJSONArray("instances")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val it = arr.optJSONObject(i) ?: continue
+                val name = it.str("name")
+                if (name.isEmpty()) continue
+                instances.add(
+                    GcpInstance(
+                        name = name,
+                        zone = it.str("zone"),
+                        status = it.str("status"),
+                        machineType = it.str("machine_type"),
+                        internalIp = it.str("internal_ip"),
+                        externalIp = it.str("external_ip"),
+                        creationTimestamp = it.str("creation_timestamp"),
+                        self = it.optBoolean("self", false),
+                    )
+                )
+            }
+        }
+        GcpStatus(
+            ok = o.optBoolean("ok", true),
+            project = o.str("project"),
+            zone = o.str("zone"),
+            defaultInstance = o.str("default_instance"),
+            instances = instances,
+            error = o.str("error"),
+        )
+    }
+
+    suspend fun gcpAction(baseUrl: String, name: String, zone: String, action: String): GcpActionResult = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("name", name)
+            put("action", action)
+            if (zone.isNotBlank()) put("zone", zone)
+        }
+        val o = execute("POST", "${base(baseUrl)}/api/gcp/instance/action", body)
+        GcpActionResult(
+            ok = o.optBoolean("ok", true),
+            name = o.str("name"),
+            action = o.str("action"),
+            zone = o.str("zone"),
+            message = o.str("message"),
+            operation = o.str("operation"),
+        )
+    }
+
+    // ------------------------------------------------------------------
+    // Custom hub projects (new Android / fullstack web apps)
+    // ------------------------------------------------------------------
+
+    private fun parseBuild(o: JSONObject?): ProjectBuildState? {
+        if (o == null) return null
+        return ProjectBuildState(
+            running = o.optBoolean("running", false),
+            ok = o.optBoolean("ok", false),
+            stage = o.str("stage"),
+            error = o.str("error"),
+            logTail = o.str("log_tail"),
+            versionName = o.str("version_name"),
+            versionCode = o.optInt("version_code", 0),
+        )
+    }
+
+    private fun parseProject(o: JSONObject): HubProject {
+        val apkObj = o.optJSONObject("apk")
+        val apk = if (apkObj != null && apkObj.str("download_url").isNotEmpty()) {
+            ProjectApk(
+                name = apkObj.str("name"),
+                size = apkObj.optLong("size", 0L),
+                downloadUrl = apkObj.str("download_url"),
+                publishedAt = apkObj.str("published_at"),
+                releaseUrl = apkObj.str("release_url"),
+            )
+        } else {
+            null
+        }
+        return HubProject(
+            name = o.str("name"),
+            repo = o.str("repo"),
+            type = o.str("type"),
+            title = o.str("title"),
+            description = o.str("description"),
+            packageName = o.str("package"),
+            port = o.optInt("port", 0),
+            url = o.str("url"),
+            serviceActive = o.optBoolean("service_active", false),
+            apk = apk,
+            build = parseBuild(o.optJSONObject("build")),
+            repoUrl = o.str("repo_url"),
+        )
+    }
+
+    suspend fun projects(baseUrl: String): List<HubProject> = withContext(Dispatchers.IO) {
+        val o = execute("GET", "${base(baseUrl)}/api/projects")
+        val out = ArrayList<HubProject>()
+        val arr = o.optJSONArray("projects")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val p = arr.optJSONObject(i) ?: continue
+                if (p.str("name").isNotEmpty()) out.add(parseProject(p))
+            }
+        }
+        out
+    }
+
+    suspend fun buildProject(baseUrl: String, name: String): ProjectBuildState? = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply { put("name", name) }
+        val o = execute("POST", "${base(baseUrl)}/api/projects/build", body)
+        parseBuild(o.optJSONObject("build"))
+    }
+
+    suspend fun deployWebProject(baseUrl: String, name: String): WebDeployResult = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply { put("name", name) }
+        val o = execute("POST", "${base(baseUrl)}/api/projects/web/deploy", body)
+        WebDeployResult(
+            ok = o.optBoolean("ok", true),
+            url = o.str("url"),
+            active = o.str("active"),
+            httpStatus = o.optInt("http_status", 0),
+            note = o.str("note"),
+        )
+    }
+
+    suspend fun stopWebProject(baseUrl: String, name: String): WebStopResult = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply { put("name", name) }
+        val o = execute("POST", "${base(baseUrl)}/api/projects/web/stop", body)
+        WebStopResult(
+            ok = o.optBoolean("ok", false),
+            active = o.str("active"),
+            error = o.str("error"),
+        )
     }
 }
