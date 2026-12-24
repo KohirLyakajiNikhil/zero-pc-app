@@ -5,6 +5,13 @@ Every released version has a section here. CI copies the matching section into
 the `latest-dev` GitHub release body, and the hub returns it from
 `/api/app/update` so the app can show "What's new" before you update.
 
+## [1.8.1] - 2026-12-24
+
+### Fixed
+- **Website Studio no longer times out on NVIDIA** - the NVIDIA reasoning model was burning thousands of hidden reasoning tokens before writing HTML, taking 70-130+ seconds before the first character and hitting the hub's 170-second timeout. Website generation now explicitly disables reasoning (`reasoning_effort: none`), so the first HTML arrives almost immediately and a typical full page finishes in about a minute.
+- **Streaming + longer Studio budget** - the hub now streams website generation from the model, so a slow generation cannot trigger a hard 170-second timeout while tokens are still arriving. It can auto-continue if a page is cut off and has a 6-minute overall safety budget.
+- **App waits for large pages** - Studio requests now use a longer client timeout (up to 8 minutes) instead of the standard 5-minute chat timeout, and the progress text explains that large pages can take a few minutes.
+
 ## [1.8.0] - 2026-12-24
 
 ### New

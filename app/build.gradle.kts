@@ -23,8 +23,8 @@ android {
         applicationId = "com.zeropc.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 9
-        versionName = "1.8.0"
+        versionCode = 10
+        versionName = "1.8.1"
         vectorDrawables.useSupportLibrary = true
         buildConfigField("String", "DEFAULT_HUB_URL", "\"$defaultHubUrlEscaped\"")
     }

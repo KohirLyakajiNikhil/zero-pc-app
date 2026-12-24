@@ -296,11 +296,24 @@ class HubClient {
         .callTimeout(300, TimeUnit.SECONDS)
         .build()
 
+    // Website generation can stream/auto-continue for several minutes on large pages.
+    private val longClient = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(420, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(480, TimeUnit.SECONDS)
+        .build()
+
     private val jsonType = "application/json; charset=utf-8".toMediaType()
 
     private fun base(raw: String): String = raw.trim().trimEnd('/')
 
-    private fun execute(method: String, url: String, body: JSONObject? = null): JSONObject {
+    private fun execute(
+        method: String,
+        url: String,
+        body: JSONObject? = null,
+        longRequest: Boolean = false,
+    ): JSONObject {
         val builder = Request.Builder().url(url).header("Accept", "application/json")
         when {
             method == "GET" -> builder.get()
@@ -310,7 +323,7 @@ class HubClient {
         val text: String
         val code: Int
         try {
-            client.newCall(builder.build()).execute().use { resp ->
+            (if (longRequest) longClient else client).newCall(builder.build()).execute().use { resp ->
                 code = resp.code
                 text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) throw HubException(parseError(text, resp.code), resp.code)
@@ -712,7 +725,7 @@ class HubClient {
                 })
             }
         }
-        val o = execute("POST", "${base(baseUrl)}/api/website/generate", body)
+        val o = execute("POST", "${base(baseUrl)}/api/website/generate", body, longRequest = true)
         WebsiteGenResult(
             html = o.str("html"),
             model = o.str("model").ifEmpty { model },

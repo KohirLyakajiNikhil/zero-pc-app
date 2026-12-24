@@ -296,7 +296,7 @@ fun StudioScreen(
             if (busy == "generate") {
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "The hub validates the page is complete and auto-continues if the model gets cut off — usually 20–90 seconds. Keep the app open.",
+                    text = "The hub streams the page, validates it is complete and auto-continues if it gets cut off — usually 30–90 seconds (large pages can take a few minutes). Keep the app open.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -981,9 +981,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         studioPrompt.value = ""
         studioBusy.value = "generate"
         studioMessage.value = if (isFirst) {
-            "Asking $model to design your site… this can take 20–90 seconds."
+            "Asking $model to design your site… this usually takes 30–90 seconds (large pages can take a few minutes)."
         } else {
-            "Asking $model to refine your site… it returns the complete updated page."
+            "Asking $model to refine your site… it returns the complete updated page, usually in 30–90 seconds."
         }
         studioMessageError.value = false
         viewModelScope.launch {
