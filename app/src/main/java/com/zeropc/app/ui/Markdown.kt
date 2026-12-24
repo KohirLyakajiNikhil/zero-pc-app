@@ -1,14 +1,17 @@
 package com.zeropc.app.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,7 +38,9 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -49,6 +54,11 @@ private sealed interface MdBlock {
     data class Heading(val level: Int, val text: String) : MdBlock
     data class Bullet(val marker: String, val text: String) : MdBlock
     data class Para(val text: String) : MdBlock
+    data class Table(
+        val header: List<String>,
+        val rows: List<List<String>>,
+        val alignments: List<Int>,
+    ) : MdBlock
 }
 
 private fun parseFenced(input: String): List<MdSegment> {
@@ -89,6 +99,58 @@ private fun parseFenced(input: String): List<MdSegment> {
 }
 
 private val NUMBERED_LINE = Regex("^(\\d+)[.)]\\s+(.*)$")
+private val TABLE_SEPARATOR_LINE = Regex("^\\s*\\|?\\s*:?-{2,}:?\\s*(\\|\\s*:?-{2,}:?\\s*)+\\|?\\s*$")
+private val TABLE_SEPARATOR_SINGLE = Regex("^\\s*\\|\\s*:?-{2,}:?\\s*\\|\\s*$")
+
+private fun splitTableRow(line: String): List<String> {
+    var s = line.trim()
+    if (s.startsWith("|")) s = s.substring(1)
+    if (s.endsWith("|") && !s.endsWith("\\|")) s = s.dropLast(1)
+    val cells = ArrayList<String>()
+    val cur = StringBuilder()
+    var i = 0
+    while (i < s.length) {
+        val c = s[i]
+        if (c == '\\' && i + 1 < s.length && s[i + 1] == '|') {
+            cur.append('|')
+            i += 2
+            continue
+        }
+        if (c == '|') {
+            cells.add(cur.toString().trim())
+            cur.setLength(0)
+        } else {
+            cur.append(c)
+        }
+        i++
+    }
+    cells.add(cur.toString().trim())
+    return cells
+}
+
+private fun isTableSeparator(line: String): Boolean {
+    val t = line.trim()
+    if (t.isEmpty() || t.length > 240) return false
+    return TABLE_SEPARATOR_LINE.matches(t) || TABLE_SEPARATOR_SINGLE.matches(t)
+}
+
+private fun isTableDataLine(line: String): Boolean {
+    val t = line.trim()
+    if (t.isEmpty() || t.startsWith("```")) return false
+    if (!t.contains('|')) return false
+    if (t.startsWith(">")) return false
+    return true
+}
+
+private fun parseTableAlignments(separator: String): List<Int> =
+    splitTableRow(separator).map { cell ->
+        val c = cell.trim()
+        when {
+            c.startsWith(":") && c.endsWith(":") -> 1
+            c.endsWith(":") -> 2
+            else -> 0
+        }
+    }
 
 private fun parseBlocks(src: String): List<MdBlock> {
     val out = ArrayList<MdBlock>()
@@ -99,8 +161,30 @@ private fun parseBlocks(src: String): List<MdBlock> {
             para.setLength(0)
         }
     }
-    for (raw in src.lines()) {
-        val trimmed = raw.trim()
+    val lines = src.lines()
+    var index = 0
+    while (index < lines.size) {
+        val trimmed = lines[index].trim()
+        // GitHub-flavoured table: header row containing pipes followed by a --- | --- separator.
+        if (trimmed.contains('|') && index + 1 < lines.size && isTableSeparator(lines[index + 1])) {
+            val header = splitTableRow(trimmed)
+            val alignments = parseTableAlignments(lines[index + 1])
+            if (header.isNotEmpty()) {
+                flush()
+                val rows = ArrayList<List<String>>()
+                var next = index + 2
+                while (next < lines.size && isTableDataLine(lines[next]) && !isTableSeparator(lines[next])) {
+                    val cells = splitTableRow(lines[next].trim())
+                    val normalized = ArrayList<String>(header.size)
+                    for (c in 0 until header.size) normalized.add(cells.getOrElse(c) { "" })
+                    rows.add(normalized)
+                    next++
+                }
+                out.add(MdBlock.Table(header, rows, alignments))
+                index = next
+                continue
+            }
+        }
         when {
             trimmed.isEmpty() -> flush()
             trimmed.startsWith("### ") -> {
@@ -136,6 +220,7 @@ private fun parseBlocks(src: String): List<MdBlock> {
                 para.append(trimmed)
             }
         }
+        index++
     }
     flush()
     return out
@@ -288,11 +373,119 @@ private fun CodeBlock(seg: MdSegment.Code) {
 }
 
 @Composable
+private fun TableBlock(table: MdBlock.Table, textColor: Color) {
+    val cols = table.header.size
+    val widths = remember(table) {
+        val maxChars = IntArray(cols) { 5 }
+        fun measure(cells: List<String>) {
+            cells.forEachIndexed { idx, raw ->
+                if (idx < cols) {
+                    val clean = raw.replace("**", "").replace("__", "").replace("`", "")
+                    val longest = clean.split('\n').maxOfOrNull { it.trim().length } ?: 0
+                    if (longest > maxChars[idx]) maxChars[idx] = longest
+                }
+            }
+        }
+        measure(table.header)
+        table.rows.forEach { measure(it) }
+        maxChars.map { n -> (n.coerceIn(5, 26) * 7.1f + 22f).dp }
+    }
+    val totalWidth = widths.fold(0.dp) { acc, w -> acc + w }
+    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)
+    val headerBg = MaterialTheme.colorScheme.primary.copy(alpha = 0.13f)
+    val stripeBg = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.035f)
+    val accent = MaterialTheme.colorScheme.primary
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
+        border = BorderStroke(1.dp, borderColor),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+        ) {
+            Row(Modifier.background(headerBg)) {
+                table.header.forEachIndexed { idx, cell ->
+                    TableCell(
+                        text = cell,
+                        width = widths.getOrElse(idx) { 90.dp },
+                        header = true,
+                        alignment = table.alignments.getOrElse(idx) { 0 },
+                        textColor = textColor,
+                        accent = accent,
+                    )
+                }
+            }
+            table.rows.forEachIndexed { rowIdx, row ->
+                Box(
+                    Modifier
+                        .width(totalWidth)
+                        .height(1.dp)
+                        .background(borderColor.copy(alpha = 0.55f))
+                )
+                Row(Modifier.background(if (rowIdx % 2 == 1) stripeBg else Color.Transparent)) {
+                    for (c in 0 until cols) {
+                        TableCell(
+                            text = row.getOrElse(c) { "" },
+                            width = widths.getOrElse(c) { 90.dp },
+                            header = false,
+                            alignment = table.alignments.getOrElse(c) { 0 },
+                            textColor = textColor,
+                            accent = accent,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TableCell(
+    text: String,
+    width: Dp,
+    header: Boolean,
+    alignment: Int,
+    textColor: Color,
+    accent: Color,
+) {
+    val textAlign = when (alignment) {
+        1 -> TextAlign.Center
+        2 -> TextAlign.End
+        else -> TextAlign.Start
+    }
+    val boxAlign = when (alignment) {
+        1 -> Alignment.Center
+        2 -> Alignment.CenterEnd
+        else -> Alignment.CenterStart
+    }
+    Box(
+        modifier = Modifier
+            .width(width)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        contentAlignment = boxAlign,
+    ) {
+        Text(
+            text = if (text.isBlank()) " " else inlineMarkdown(text, textColor),
+            color = if (header) accent else textColor,
+            fontSize = 12.5.sp,
+            lineHeight = 17.5.sp,
+            fontWeight = if (header) FontWeight.Bold else FontWeight.Normal,
+            textAlign = textAlign,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
 private fun PlainMarkdown(text: String, textColor: Color) {
     val blocks = remember(text) { parseBlocks(text) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         blocks.forEach { block ->
             when (block) {
+                is MdBlock.Table -> TableBlock(table = block, textColor = textColor)
                 is MdBlock.Heading -> Text(
                     text = inlineMarkdown(block.text, textColor),
                     color = textColor,

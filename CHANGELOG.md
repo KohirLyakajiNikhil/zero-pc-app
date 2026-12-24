@@ -5,6 +5,18 @@ Every released version has a section here. CI copies the matching section into
 the `latest-dev` GitHub release body, and the hub returns it from
 `/api/app/update` so the app can show "What's new" before you update.
 
+## [1.8.0] - 2026-12-24
+
+### New
+- **Markdown tables in chat** - assistant replies with GitHub-style tables (`| Column | ... |` + `|---|---|`) now render as real tables with a highlighted header row, alternating row stripes, bold/inline-code cells, column alignment (`:---`, `:---:`, `---:`) and horizontal scrolling for wide tables. Previously the raw pipe syntax was flattened into unreadable paragraphs.
+- **No more "maximum agent steps" on big builds** - hub v3.9 gives the agent far more room (80 steps / 220 tool calls per round instead of 20 / 36) and **auto-continues automatically** into fresh rounds when a round fills up, instead of stopping and making you type "continue". It keeps making edits, rebuilding, fixing compile errors and verifying the APK/site until the task is actually finished.
+- **Long tasks keep their context** - older tool outputs are trimmed automatically inside the hub when the context grows large, so multi-round app/website builds stay within model context limits without losing the current files or build errors.
+
+### Improved
+- The agent prompt now explicitly tells the agent to finish long multi-step jobs autonomously, batch independent file edits into one `write_files` call, and never stop halfway to ask you to say continue.
+- Follow-up instructions sent while a job is running are still applied, and the job now survives up to 10 rounds / 40 minutes of total work with clear live progress in the chat bubble.
+- Reset the known edge case where the final round could end with only an action summary: the agent now always continues automatically and returns a final answer with the download link.
+
 ## [1.7.0] - 2026-12-24
 
 ### New
