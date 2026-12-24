@@ -14,12 +14,14 @@ import com.zeropc.app.data.GcpStatus
 import com.zeropc.app.data.GithubStatus
 import com.zeropc.app.data.HubClient
 import com.zeropc.app.data.HubConfig
+import com.zeropc.app.data.HubException
 import com.zeropc.app.data.HubProject
 import com.zeropc.app.data.ModelsInfo
 import com.zeropc.app.data.UpdateInfo
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -53,6 +55,18 @@ data class ChatMessage(
     val steps: List<AgentStep> = emptyList(),
 )
 
+data class TerminalEntry(
+    val id: String,
+    val command: String,
+    val output: String,
+    val ok: Boolean,
+    val exitCode: Int,
+    val cwd: String,
+    val durationMs: Long = 0L,
+    val blocked: Boolean = false,
+    val timedOut: Boolean = false,
+)
+
 data class StudioTurn(
     val id: String,
     val role: String,
@@ -66,18 +80,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences("zero_pc_prefs", Context.MODE_PRIVATE)
     private val api = HubClient()
 
-    private val initialHubUrl: String = run {
-        val saved = prefs.getString(KEY_HUB_URL, null)?.trim().orEmpty()
-        if (saved.isEmpty()) {
-            DEFAULT_HUB_URL
-        } else if (saved.contains("100.119.54.34") || saved.contains("34.4.214.180")) {
-            // v1.6.0 moved the hub to the new VM (100.85.40.17); migrate old saved URLs automatically.
-            prefs.edit().putString(KEY_HUB_URL, DEFAULT_HUB_URL).apply()
-            DEFAULT_HUB_URL
-        } else {
-            saved
-        }
-    }
+    private val initialHubUrl: String =
+        prefs.getString(KEY_HUB_URL, null)?.trim().orEmpty().ifEmpty { DEFAULT_HUB_URL }
     val hubUrl = MutableStateFlow(initialHubUrl)
     val connection = MutableStateFlow(ConnectionInfo())
     val lastConnectionError = MutableStateFlow<ConnectionError?>(null)
@@ -104,6 +108,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     val messages = MutableStateFlow<List<ChatMessage>>(emptyList())
     val chatBusy = MutableStateFlow(false)
+    val chatActivity = MutableStateFlow("")
+    val chatLiveSteps = MutableStateFlow<List<AgentStep>>(emptyList())
+    private var activeJobId: String? = null
+    private val pendingFollowUps = mutableListOf<String>()
 
     val configSaving = MutableStateFlow(false)
     val configMessage = MutableStateFlow("")
@@ -137,6 +145,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val projectMessage = MutableStateFlow("")
     val projectMessageError = MutableStateFlow(false)
 
+    // VM terminal (hub-mediated shell session)
+    val terminalEntries = MutableStateFlow<List<TerminalEntry>>(emptyList())
+    val terminalBusy = MutableStateFlow(false)
+    val terminalCwd = MutableStateFlow(prefs.getString(KEY_TERM_CWD, "").orEmpty())
+    private var terminalSessionId: String =
+        prefs.getString(KEY_TERM_SESSION, null)?.takeIf { it.isNotBlank() } ?: newSessionId()
+
+    // Power: polling loops pause while the app is in the background.
+    private val appVisible = MutableStateFlow(true)
+
     val snackbar = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
     init {
@@ -152,9 +170,39 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             else -> @Suppress("DEPRECATION") pi.versionCode.toLong()
         }
         messages.value = loadMessages()
+        if (prefs.getString(KEY_TERM_SESSION, null).isNullOrBlank()) {
+            prefs.edit().putString(KEY_TERM_SESSION, terminalSessionId).apply()
+        }
+        // If the app was closed while an agent task was running, reconnect to it.
+        val savedJob = prefs.getString(KEY_ACTIVE_JOB, null)?.trim().orEmpty()
+        if (savedJob.isNotEmpty()) {
+            activeJobId = savedJob
+            chatBusy.value = true
+            chatActivity.value = "Reconnecting to running task…"
+            viewModelScope.launch { pollChatJob(savedJob, selectedModel.value) }
+        }
         studioHtml.value = prefs.getString(KEY_STUDIO_HTML, "").orEmpty()
         studioHistory.value = loadStudioHistory()
         refreshAll()
+    }
+
+    // ------------------------------------------------------------------
+    // App lifecycle / power management
+    // ------------------------------------------------------------------
+
+    /** Called from the Activity lifecycle; backgrounded apps stop polling entirely. */
+    fun setAppVisible(visible: Boolean) {
+        appVisible.value = visible
+    }
+
+    /**
+     * Waits without waking the CPU while the app is backgrounded, so polling
+     * loops (chat jobs, builds, GCP transitions, terminal) never drain battery
+     * in the background. They resume immediately when the app returns.
+     */
+    private suspend fun powerDelay(ms: Long) {
+        delay(ms)
+        appVisible.first { it }
     }
 
     // ------------------------------------------------------------------
@@ -162,6 +210,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // ------------------------------------------------------------------
 
     fun refreshAll(forceModels: Boolean = false) {
+        if (hubUrl.value.isBlank()) {
+            connection.value = ConnectionInfo(
+                state = ConnState.OFFLINE,
+                message = "No hub configured yet — open Settings and enter your hub URL.",
+            )
+            return
+        }
         viewModelScope.launch {
             connection.value = ConnectionInfo(
                 state = ConnState.CHECKING,
@@ -373,7 +428,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 healthMessage.value = if (h.running) "Pinging ${h.total} models…" else "Pinging models…"
                 var ticks = 0
                 while (h.running && ticks < 100) {
-                    delay(1500)
+                    powerDelay(1500)
                     ticks += 1
                     h = api.modelHealth(hubUrl.value)
                     models.value = models.value.copy(health = h)
@@ -517,7 +572,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun sendMessage(raw: String) {
         val text = raw.trim()
-        if (text.isEmpty() || chatBusy.value) return
+        if (text.isEmpty()) return
+        if (hubUrl.value.isBlank()) {
+            snackbar.tryEmit("Set your hub URL in Settings first")
+            return
+        }
         val model = selectedModel.value
         if (model.isEmpty()) {
             snackbar.tryEmit("Pick a model first")
@@ -525,43 +584,211 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         messages.value = messages.value + ChatMessage(UUID.randomUUID().toString(), "user", text)
         persistMessages()
-        chatBusy.value = true
-        viewModelScope.launch {
+        if (chatBusy.value) {
+            // The agent is still working: queue this as a follow-up instruction.
+            pendingFollowUps.add(text)
+            val jobId = activeJobId
+            if (jobId != null) {
+                viewModelScope.launch { deliverPendingFollowUps(jobId) }
+            }
+            return
+        }
+        startChatJob(model)
+    }
+
+    private suspend fun deliverPendingFollowUps(jobId: String) {
+        val snapshot = pendingFollowUps.toList()
+        if (snapshot.isEmpty()) return
+        for (txt in snapshot) {
             try {
-                val history = messages.value
-                    .filter { !it.error && it.content.isNotBlank() }
-                    .map { ChatTurn(it.role, it.content) }
-                val r = api.chat(hubUrl.value, model, history, effort = selectedEffort.value.takeIf { it != "none" })
-                val reply = ChatMessage(
-                    id = UUID.randomUUID().toString(),
-                    role = "assistant",
-                    content = r.content,
-                    reasoning = r.reasoning,
-                    model = r.model.ifEmpty { model },
-                    finishReason = r.finishReason,
-                    steps = r.steps,
-                )
-                messages.value = messages.value + reply
-            } catch (e: Exception) {
-                lastConnectionError.value = ConnectionError(
-                    time = System.currentTimeMillis(),
-                    endpoint = hubUrl.value + "/api/chat",
-                    message = e.message ?: "Request failed",
-                )
-                messages.value = messages.value + ChatMessage(
-                    id = UUID.randomUUID().toString(),
-                    role = "assistant",
-                    content = e.message ?: "Request failed",
-                    error = true,
-                )
-            } finally {
-                chatBusy.value = false
-                persistMessages()
+                val r = api.chatJobMessage(hubUrl.value, jobId, txt)
+                if (r.delivered) {
+                    pendingFollowUps.remove(txt)
+                    snackbar.tryEmit("Sent to the agent — it will apply this while working")
+                } else {
+                    // Job already finished; the poll loop starts a fresh run with full history.
+                    break
+                }
+            } catch (_: Exception) {
+                break
             }
         }
     }
 
+    private fun startChatJob(model: String) {
+        chatBusy.value = true
+        chatActivity.value = "Starting agent…"
+        chatLiveSteps.value = emptyList()
+        viewModelScope.launch {
+            val effort = selectedEffort.value.takeIf { it != "none" }
+            val history = messages.value
+                .filter { !it.error && it.content.isNotBlank() }
+                .map { ChatTurn(it.role, it.content) }
+            try {
+                val job = api.chatJobStart(hubUrl.value, model, history, effort = effort)
+                activeJobId = job.jobId
+                prefs.edit().putString(KEY_ACTIVE_JOB, job.jobId).apply()
+                chatActivity.value = "Thinking with ${job.model.ifEmpty { model }}…"
+                deliverPendingFollowUps(job.jobId)
+                pollChatJob(job.jobId, model)
+            } catch (e: HubException) {
+                if (e.code == 404) {
+                    // Hub predates async jobs — fall back to the blocking endpoint.
+                    try {
+                        val r = api.chat(hubUrl.value, model, history, effort = effort)
+                        val reply = ChatMessage(
+                            id = UUID.randomUUID().toString(),
+                            role = "assistant",
+                            content = r.content,
+                            reasoning = r.reasoning,
+                            model = r.model.ifEmpty { model },
+                            finishReason = r.finishReason,
+                            steps = r.steps,
+                        )
+                        messages.value = messages.value + reply
+                        clearActiveJob()
+                        persistMessages()
+                        restartForPending(selectedModel.value.ifEmpty { model })
+                    } catch (e2: Exception) {
+                        failChat(e2)
+                    }
+                } else {
+                    failChat(e)
+                }
+            } catch (e: Exception) {
+                failChat(e)
+            }
+        }
+    }
+
+    /** Starts a fresh run for follow-up messages that arrived after the previous job finished. */
+    private fun restartForPending(model: String) {
+        if (pendingFollowUps.isEmpty()) return
+        pendingFollowUps.clear()
+        startChatJob(model)
+    }
+
+    private fun failChat(e: Exception) {
+        pendingFollowUps.clear()
+        lastConnectionError.value = ConnectionError(
+            time = System.currentTimeMillis(),
+            endpoint = hubUrl.value + "/api/chat/jobs",
+            message = e.message ?: "Request failed",
+        )
+        messages.value = messages.value + ChatMessage(
+            id = UUID.randomUUID().toString(),
+            role = "assistant",
+            content = e.message ?: "Request failed",
+            error = true,
+        )
+        clearActiveJob()
+        persistMessages()
+    }
+
+    private suspend fun pollChatJob(jobId: String, fallbackModel: String) {
+        var failures = 0
+        while (true) {
+            powerDelay(1400)
+            val job = try {
+                api.chatJobStatus(hubUrl.value, jobId)
+            } catch (e: Exception) {
+                if (e is HubException && (e.code == 400 || e.code == 404)) {
+                    pendingFollowUps.clear()
+                    messages.value = messages.value + ChatMessage(
+                        id = UUID.randomUUID().toString(),
+                        role = "assistant",
+                        content = "The hub no longer has this task (it may have restarted). Please send your message again.",
+                        error = true,
+                    )
+                    clearActiveJob()
+                    persistMessages()
+                    return
+                }
+                failures++
+                if (failures >= 10) {
+                    pendingFollowUps.clear()
+                    lastConnectionError.value = ConnectionError(
+                        time = System.currentTimeMillis(),
+                        endpoint = hubUrl.value + "/api/chat/jobs/$jobId",
+                        message = e.message ?: "connection lost",
+                    )
+                    messages.value = messages.value + ChatMessage(
+                        id = UUID.randomUUID().toString(),
+                        role = "assistant",
+                        content = "Lost connection to the hub while the agent was working: ${e.message ?: "network error"}. The task may still finish on the hub — send a new message to continue.",
+                        error = true,
+                    )
+                    clearActiveJob()
+                    persistMessages()
+                    return
+                }
+                continue
+            }
+            failures = 0
+            chatLiveSteps.value = job.steps
+            when (job.status) {
+                "queued" -> chatActivity.value = "Queued…"
+                "running" -> {
+                    if (pendingFollowUps.isNotEmpty()) deliverPendingFollowUps(jobId)
+                    val lastStep = job.steps.lastOrNull()
+                    chatActivity.value = if (lastStep != null) {
+                        (if (lastStep.ok) "Working · " else "Fixing · ") + lastStep.summary.take(90)
+                    } else {
+                        "Thinking with ${job.model.ifEmpty { fallbackModel }}…"
+                    }
+                }
+                "done" -> {
+                    val reply = ChatMessage(
+                        id = UUID.randomUUID().toString(),
+                        role = "assistant",
+                        content = job.content,
+                        reasoning = job.reasoning,
+                        model = job.model.ifEmpty { fallbackModel },
+                        finishReason = job.finishReason,
+                        steps = job.steps,
+                    )
+                    messages.value = messages.value + reply
+                    clearActiveJob()
+                    persistMessages()
+                    restartForPending(selectedModel.value.ifEmpty { fallbackModel })
+                    return
+                }
+                "error" -> {
+                    val msg = job.error.ifEmpty { "The agent failed." }
+                    lastConnectionError.value = ConnectionError(
+                        time = System.currentTimeMillis(),
+                        endpoint = hubUrl.value + "/api/chat/jobs/$jobId",
+                        message = msg,
+                    )
+                    messages.value = messages.value + ChatMessage(
+                        id = UUID.randomUUID().toString(),
+                        role = "assistant",
+                        content = msg,
+                        error = true,
+                    )
+                    clearActiveJob()
+                    persistMessages()
+                    restartForPending(selectedModel.value.ifEmpty { fallbackModel })
+                    return
+                }
+                else -> {}
+            }
+        }
+    }
+
+    private fun clearActiveJob() {
+        activeJobId = null
+        chatBusy.value = false
+        chatActivity.value = ""
+        chatLiveSteps.value = emptyList()
+        prefs.edit().remove(KEY_ACTIVE_JOB).apply()
+    }
+
     fun clearChat() {
+        if (chatBusy.value) {
+            snackbar.tryEmit("Agent is still working — wait for it to finish before clearing")
+            return
+        }
         messages.value = emptyList()
         persistMessages()
         snackbar.tryEmit("Chat cleared")
@@ -982,7 +1209,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 var done = false
                 var ticks = 0
                 while (!done && ticks < 20) {
-                    delay(4000)
+                    powerDelay(4000)
                     ticks += 1
                     val st = api.gcpStatus(hubUrl.value)
                     gcpStatus.value = st
@@ -1062,7 +1289,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 var ticks = 0
                 var okPolls = 0
                 while (!finished && ticks < 240) {
-                    delay(4000)
+                    powerDelay(4000)
                     ticks += 1
                     val list = api.projects(hubUrl.value)
                     projects.value = list
@@ -1197,6 +1424,76 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ------------------------------------------------------------------
+    // VM terminal (hub-mediated shell over Tailscale)
+    // ------------------------------------------------------------------
+
+    fun runTerminalCommand(raw: String) {
+        val cmd = raw.trim()
+        if (cmd.isEmpty() || terminalBusy.value) return
+        if (hubUrl.value.isBlank()) {
+            snackbar.tryEmit("Set your hub URL in Settings first")
+            return
+        }
+        terminalBusy.value = true
+        viewModelScope.launch {
+            try {
+                val r = api.terminalRun(hubUrl.value, terminalSessionId, cmd, timeoutSeconds = 120)
+                val entry = TerminalEntry(
+                    id = UUID.randomUUID().toString(),
+                    command = cmd,
+                    output = r.output,
+                    ok = r.ok,
+                    exitCode = r.exitCode,
+                    cwd = r.cwd,
+                    durationMs = r.durationMs,
+                    blocked = r.blocked,
+                    timedOut = r.timedOut,
+                )
+                terminalEntries.value = (terminalEntries.value + entry).takeLast(150)
+                if (r.sessionId.isNotEmpty()) terminalSessionId = r.sessionId
+                if (r.cwd.isNotEmpty()) {
+                    terminalCwd.value = r.cwd
+                    prefs.edit().putString(KEY_TERM_CWD, r.cwd).apply()
+                }
+            } catch (e: Exception) {
+                val msg = e.message ?: "Command failed"
+                lastConnectionError.value = ConnectionError(
+                    time = System.currentTimeMillis(),
+                    endpoint = hubUrl.value + "/api/terminal/run",
+                    message = msg,
+                )
+                terminalEntries.value = (terminalEntries.value + TerminalEntry(
+                    id = UUID.randomUUID().toString(),
+                    command = cmd,
+                    output = msg,
+                    ok = false,
+                    exitCode = -1,
+                    cwd = terminalCwd.value,
+                )).takeLast(150)
+            } finally {
+                terminalBusy.value = false
+            }
+        }
+    }
+
+    fun clearTerminal() {
+        terminalEntries.value = emptyList()
+    }
+
+    /** Starts a fresh shell session (cwd back to the home directory on the VM). */
+    fun resetTerminalSession() {
+        if (terminalBusy.value) return
+        terminalSessionId = newSessionId()
+        prefs.edit()
+            .putString(KEY_TERM_SESSION, terminalSessionId)
+            .remove(KEY_TERM_CWD)
+            .apply()
+        terminalCwd.value = ""
+        terminalEntries.value = emptyList()
+        snackbar.tryEmit("New shell session started")
+    }
+
+    // ------------------------------------------------------------------
     // Preferences
     // ------------------------------------------------------------------
 
@@ -1206,14 +1503,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
-        const val DEFAULT_HUB_URL = "http://100.85.40.17:8000"
+        /**
+         * Default hub URL baked in at build time via -Pzeropc.defaultHubUrl=...
+         * (CI injects the deployment's URL; open-source builds default to empty
+         * and the app opens Settings for first-run setup).
+         */
+        val DEFAULT_HUB_URL: String = BuildConfig.DEFAULT_HUB_URL
+        const val SAMPLE_HUB_URL = "http://100.x.x.x:8000"
+        const val PROJECT_HOME = "https://github.com/KohirLyakajiNikhil/zero-pc-app"
         private const val KEY_HUB_URL = "hub_url"
         private const val KEY_MODEL = "selected_model"
         private const val KEY_SHOW_ALL = "show_all_models"
         private const val KEY_EFFORT = "selected_effort"
         private const val KEY_THEME = "theme_mode"
         private const val KEY_MESSAGES = "chat_messages"
+        private const val KEY_ACTIVE_JOB = "chat_active_job"
         private const val KEY_STUDIO_HTML = "studio_html"
         private const val KEY_STUDIO_HISTORY = "studio_history"
+        private const val KEY_TERM_SESSION = "terminal_session"
+        private const val KEY_TERM_CWD = "terminal_cwd"
+
+        private fun newSessionId(): String =
+            UUID.randomUUID().toString().replace("-", "").take(16)
     }
 }

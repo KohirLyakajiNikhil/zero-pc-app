@@ -74,16 +74,16 @@ fun CloudScreen(
         if (connection.state == ConnState.ONLINE) vm.refreshGcp(silent = status != null)
     }
 
+    val isResumed by rememberIsResumed()
     val transitional = status?.instances?.any { it.status.uppercase() in GCP_TRANSITIONAL } == true
-    LaunchedEffect(transitional, connection.state) {
-        if (connection.state == ConnState.ONLINE && transitional && actionBusy.isEmpty()) {
+    LaunchedEffect(transitional, connection.state, isResumed) {
+        if (connection.state == ConnState.ONLINE && transitional && actionBusy.isEmpty() && isResumed) {
             while (isActive) {
                 delay(5000)
                 vm.refreshGcp(silent = true)
             }
         }
     }
-
     confirm?.let { (inst, action) ->
         val verb = action.replaceFirstChar { it.uppercase() }
         AlertDialog(

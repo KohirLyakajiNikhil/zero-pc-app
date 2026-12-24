@@ -10,6 +10,11 @@ val releaseStorePassword: String? = System.getenv("RELEASE_STORE_PASSWORD")
 val releaseKeyAlias: String? = System.getenv("RELEASE_KEY_ALIAS")
 val releaseKeyPassword: String? = System.getenv("RELEASE_KEY_PASSWORD")
 
+// Self-hosted default hub URL injected at build time (-Pzeropc.defaultHubUrl=...).
+// Open-source builds leave this empty and the app asks for the hub URL on first run.
+val defaultHubUrl: String = (providers.gradleProperty("zeropc.defaultHubUrl").orNull ?: "").trim()
+val defaultHubUrlEscaped: String = defaultHubUrl.replace("\\", "\\\\").replace("\"", "\\\"")
+
 android {
     namespace = "com.zeropc.app"
     compileSdk = 34
@@ -18,9 +23,10 @@ android {
         applicationId = "com.zeropc.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 7
-        versionName = "1.6.0"
+        versionCode = 8
+        versionName = "1.7.0"
         vectorDrawables.useSupportLibrary = true
+        buildConfigField("String", "DEFAULT_HUB_URL", "\"$defaultHubUrlEscaped\"")
     }
 
     signingConfigs {
@@ -64,6 +70,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.10"

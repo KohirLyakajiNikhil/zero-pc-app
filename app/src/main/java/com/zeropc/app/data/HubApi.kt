@@ -108,6 +108,31 @@ data class ChatResult(
     val steps: List<AgentStep> = emptyList(),
 )
 
+data class ChatJob(
+    val jobId: String,
+    val status: String,
+    val model: String,
+    val content: String,
+    val reasoning: String,
+    val finishReason: String,
+    val error: String,
+    val steps: List<AgentStep>,
+    val pendingInstructions: Int,
+)
+
+data class TerminalResult(
+    val ok: Boolean,
+    val sessionId: String,
+    val exitCode: Int,
+    val output: String,
+    val cwd: String,
+    val timedOut: Boolean,
+    val blocked: Boolean,
+    val durationMs: Long,
+)
+
+data class ChatJobMessageResult(val delivered: Boolean, val status: String)
+
 data class RunInfo(
     val name: String,
     val status: String,
@@ -503,6 +528,29 @@ class HubClient {
         return out
     }
 
+    private fun chatBody(
+        model: String,
+        messages: List<ChatTurn>,
+        temperature: Double,
+        maxTokens: Int,
+        agent: Boolean,
+        effort: String?,
+    ): JSONObject = JSONObject().apply {
+        put("model", model)
+        put("messages", JSONArray().apply {
+            messages.forEach { m ->
+                put(JSONObject().apply {
+                    put("role", m.role)
+                    put("content", m.content)
+                })
+            }
+        })
+        put("temperature", temperature)
+        put("max_tokens", maxTokens)
+        put("agent", agent)
+        if (effort != null && effort.isNotEmpty() && effort != "none") put("effort", effort)
+    }
+
     suspend fun chat(
         baseUrl: String,
         model: String,
@@ -512,21 +560,7 @@ class HubClient {
         agent: Boolean = true,
         effort: String? = null,
     ): ChatResult = withContext(Dispatchers.IO) {
-        val body = JSONObject().apply {
-            put("model", model)
-            put("messages", JSONArray().apply {
-                messages.forEach { m ->
-                    put(JSONObject().apply {
-                        put("role", m.role)
-                        put("content", m.content)
-                    })
-                }
-            })
-            put("temperature", temperature)
-            put("max_tokens", maxTokens)
-            put("agent", agent)
-            if (effort != null && effort.isNotEmpty() && effort != "none") put("effort", effort)
-        }
+        val body = chatBody(model, messages, temperature, maxTokens, agent, effort)
         val o = execute("POST", "${base(baseUrl)}/api/chat", body)
         ChatResult(
             model = o.str("model").ifEmpty { model },
@@ -535,6 +569,51 @@ class HubClient {
             finishReason = o.str("finish_reason"),
             agent = o.optBoolean("agent", agent),
             steps = parseSteps(o),
+        )
+    }
+
+    private fun parseChatJob(o: JSONObject, fallbackModel: String): ChatJob {
+        val result = o.optJSONObject("result")
+        return ChatJob(
+            jobId = o.str("job_id"),
+            status = o.str("status"),
+            model = (result?.str("model") ?: o.str("model")).ifEmpty { fallbackModel },
+            content = result?.str("content") ?: o.str("content"),
+            reasoning = result?.str("reasoning") ?: o.str("reasoning"),
+            finishReason = result?.str("finish_reason") ?: o.str("finish_reason"),
+            error = o.str("error"),
+            steps = parseSteps(if (result != null && result.has("steps")) result else o),
+            pendingInstructions = o.optInt("pending_instructions", 0),
+        )
+    }
+
+    /** Starts a background agent run on the hub; returns immediately with a job id. */
+    suspend fun chatJobStart(
+        baseUrl: String,
+        model: String,
+        messages: List<ChatTurn>,
+        temperature: Double = 0.7,
+        maxTokens: Int = 2048,
+        agent: Boolean = true,
+        effort: String? = null,
+    ): ChatJob = withContext(Dispatchers.IO) {
+        val body = chatBody(model, messages, temperature, maxTokens, agent, effort)
+        val o = execute("POST", "${base(baseUrl)}/api/chat/jobs", body)
+        parseChatJob(o, model)
+    }
+
+    suspend fun chatJobStatus(baseUrl: String, jobId: String): ChatJob = withContext(Dispatchers.IO) {
+        val o = execute("GET", "${base(baseUrl)}/api/chat/jobs/$jobId")
+        parseChatJob(o, "")
+    }
+
+    /** Sends an extra instruction to a running job. delivered=false means the job already finished. */
+    suspend fun chatJobMessage(baseUrl: String, jobId: String, content: String): ChatJobMessageResult = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply { put("content", content) }
+        val o = execute("POST", "${base(baseUrl)}/api/chat/jobs/$jobId/messages", body)
+        ChatJobMessageResult(
+            delivered = o.optBoolean("delivered", false),
+            status = o.str("status"),
         )
     }
 
@@ -804,6 +883,34 @@ class HubClient {
             ok = o.optBoolean("ok", false),
             active = o.str("active"),
             error = o.str("error"),
+        )
+    }
+
+    // ------------------------------------------------------------------
+    // VM terminal (hub-mediated shell on the VM, reachable over Tailscale)
+    // ------------------------------------------------------------------
+
+    suspend fun terminalRun(
+        baseUrl: String,
+        sessionId: String,
+        command: String,
+        timeoutSeconds: Int = 120,
+    ): TerminalResult = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("session_id", sessionId)
+            put("command", command)
+            put("timeout_seconds", timeoutSeconds)
+        }
+        val o = execute("POST", "${base(baseUrl)}/api/terminal/run", body)
+        TerminalResult(
+            ok = o.optBoolean("ok", false),
+            sessionId = o.str("session_id").ifEmpty { sessionId },
+            exitCode = o.optInt("exit_code", -1),
+            output = o.str("output"),
+            cwd = o.str("cwd"),
+            timedOut = o.optBoolean("timed_out", false),
+            blocked = o.optBoolean("blocked", false),
+            durationMs = o.optLong("duration_ms", 0L),
         )
     }
 }

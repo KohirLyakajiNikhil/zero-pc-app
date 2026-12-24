@@ -96,13 +96,15 @@ fun ChatScreen(
     showAllModels: Boolean,
     messages: List<ChatMessage>,
     chatBusy: Boolean,
+    chatActivity: String = "",
+    chatLiveSteps: List<AgentStep> = emptyList(),
     onOpenUrl: (String) -> Unit,
 ) {
     var input by rememberSaveable { mutableStateOf("") }
     var showModelSheet by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
-    LaunchedEffect(messages.size, chatBusy) {
+    LaunchedEffect(messages.size, chatBusy, chatLiveSteps.size) {
         val count = messages.size + if (chatBusy) 1 else 0
         if (count > 0) {
             listState.animateScrollToItem(count - 1)
@@ -214,7 +216,7 @@ fun ChatScreen(
             Spacer(Modifier.width(8.dp))
             IconButton(
                 onClick = { vm.clearChat() },
-                enabled = messages.isNotEmpty(),
+                enabled = messages.isNotEmpty() && !chatBusy,
                 modifier = Modifier
                     .size(44.dp)
                     .clip(CircleShape)
@@ -223,7 +225,7 @@ fun ChatScreen(
                 Icon(
                     Icons.Rounded.DeleteOutline,
                     contentDescription = "Clear chat",
-                    tint = if (messages.isNotEmpty()) MaterialTheme.colorScheme.onSurfaceVariant
+                    tint = if (messages.isNotEmpty() && !chatBusy) MaterialTheme.colorScheme.onSurfaceVariant
                     else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
                     modifier = Modifier.size(20.dp),
                 )
@@ -270,7 +272,13 @@ fun ChatScreen(
                         MessageBubble(msg = msg, onOpenUrl = onOpenUrl)
                     }
                     if (chatBusy) {
-                        item(key = "typing") { TypingBubble(selectedModel) }
+                        item(key = "typing") {
+                            TypingBubble(
+                                model = selectedModel,
+                                activity = chatActivity,
+                                steps = chatLiveSteps,
+                            )
+                        }
                     }
                 }
             }
@@ -284,7 +292,7 @@ fun ChatScreen(
             enabled = selectedModel.isNotEmpty(),
             onSend = {
                 val text = input.trim()
-                if (text.isNotEmpty() && !chatBusy) {
+                if (text.isNotEmpty()) {
                     vm.sendMessage(text)
                     input = ""
                 }
@@ -378,7 +386,8 @@ private fun ChatComposer(
     enabled: Boolean,
     onSend: () -> Unit,
 ) {
-    val canSend = input.isNotBlank() && !busy && enabled
+    // While the agent is working you can still type and send follow-up instructions.
+    val canSend = input.isNotBlank() && enabled
     val circleBrush = if (canSend || busy) BrandGradient
     else SolidColor(MaterialTheme.colorScheme.surfaceVariant)
     Surface(
@@ -400,7 +409,7 @@ private fun ChatComposer(
                 modifier = Modifier
                     .weight(1f)
                     .padding(vertical = 10.dp),
-                enabled = !busy,
+                enabled = enabled,
                 textStyle = TextStyle(
                     color = MaterialTheme.colorScheme.onSurface,
                     fontSize = 15.sp,
@@ -414,7 +423,7 @@ private fun ChatComposer(
                     Box {
                         if (input.isEmpty()) {
                             Text(
-                                "Message Zero-PC…",
+                                if (busy) "Add instructions while the agent works…" else "Message Zero-PC…",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                                 fontSize = 15.sp,
                             )
@@ -432,7 +441,7 @@ private fun ChatComposer(
                     .clickable(enabled = canSend, onClick = onSend),
                 contentAlignment = Alignment.Center,
             ) {
-                if (busy) {
+                if (busy && input.isBlank()) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(20.dp),
                         color = Color.White,
@@ -441,7 +450,7 @@ private fun ChatComposer(
                 } else {
                     Icon(
                         Icons.Rounded.ArrowUpward,
-                        contentDescription = "Send",
+                        contentDescription = if (busy) "Send instruction" else "Send",
                         tint = if (canSend) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(22.dp),
                     )
@@ -781,7 +790,7 @@ private fun ReasoningPanel(reasoning: String) {
 }
 
 @Composable
-private fun TypingBubble(model: String) {
+private fun TypingBubble(model: String, activity: String = "", steps: List<AgentStep> = emptyList()) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
         Surface(
             shape = RoundedCornerShape(
@@ -794,21 +803,46 @@ private fun TypingBubble(model: String) {
             else MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)),
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(14.dp),
-                    color = MaterialTheme.colorScheme.primary,
-                    strokeWidth = 2.dp,
-                )
-                Spacer(Modifier.width(9.dp))
-                Text(
-                    "Thinking with $model…",
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.width(9.dp))
+                    Text(
+                        activity.ifBlank { "Thinking with $model…" },
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (steps.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    steps.takeLast(3).forEach { s ->
+                        val prefix = if (s.ok) "✓ " else "✗ "
+                        val label = s.tool + if (s.summary.isNotBlank()) " · ${s.summary}" else ""
+                        Text(
+                            prefix + label,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            color = if (s.ok) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+                            else MaterialTheme.colorScheme.error.copy(alpha = 0.9f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    Text(
+                        "You can keep typing — follow-ups are sent to the agent while it works.",
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.sp,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
             }
         }
     }

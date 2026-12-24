@@ -85,7 +85,7 @@ fun SettingsScreen(
     val updateMessageError by vm.updateMessageError.collectAsStateWithLifecycle()
 
     val online = connection.state == ConnState.ONLINE
-    val owner = config?.githubOwner?.ifEmpty { null } ?: "KohirLyakajiNikhil"
+    val owner = config?.githubOwner.orEmpty()
     val hc = MaterialTheme.colorScheme
 
     Column(
@@ -108,7 +108,7 @@ fun SettingsScreen(
             OutlinedTextField(
                 value = urlInput,
                 onValueChange = { urlInput = it },
-                placeholder = { Text(AppViewModel.DEFAULT_HUB_URL, fontSize = 13.5.sp) },
+                placeholder = { Text(AppViewModel.DEFAULT_HUB_URL.ifEmpty { AppViewModel.SAMPLE_HUB_URL }, fontSize = 13.5.sp) },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
@@ -132,18 +132,20 @@ fun SettingsScreen(
                     ConnState.OFFLINE -> StatusPill(text = "Offline", color = ErrorColor)
                 }
                 Spacer(Modifier.weight(1f))
-                Text(
-                    text = "Reset default",
-                    color = hc.primary,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .clickable {
-                            urlInput = AppViewModel.DEFAULT_HUB_URL
-                            vm.saveHubUrl(AppViewModel.DEFAULT_HUB_URL)
-                        }
-                        .padding(6.dp),
-                )
+                if (AppViewModel.DEFAULT_HUB_URL.isNotBlank() && urlInput != AppViewModel.DEFAULT_HUB_URL) {
+                    Text(
+                        text = "Reset default",
+                        color = hc.primary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clickable {
+                                urlInput = AppViewModel.DEFAULT_HUB_URL
+                                vm.saveHubUrl(AppViewModel.DEFAULT_HUB_URL)
+                            }
+                            .padding(6.dp),
+                    )
+                }
             }
             if (connection.state == ConnState.OFFLINE && connection.message.isNotBlank()) {
                 Spacer(Modifier.height(8.dp))
@@ -609,6 +611,23 @@ fun SettingsScreen(
             )
         }
 
+        // ---------------- Battery & privacy ----------------
+        GlassCard(Modifier.fillMaxWidth()) {
+            Text("BATTERY & PRIVACY", fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, color = hc.onSurfaceVariant)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Built to sip power: no background services, no push SDKs, no analytics, no ads. All live refresh (chat job progress, build status, Cloud VM states) runs only while the app is in the foreground and pauses completely when you switch away or lock the phone. Chat history stays on this phone; hub API keys and tokens stay on your VM (.env) and are never stored in the app.",
+                style = MaterialTheme.typography.bodySmall,
+                color = hc.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "On Android: Settings → Battery → Zero-PC → Restricted is safe — the app only talks to your hub while you have it open.",
+                fontSize = 11.5.sp,
+                color = hc.onSurfaceVariant.copy(alpha = 0.85f),
+            )
+        }
+
         // ---------------- Chat data ----------------
         GlassCard(Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -642,18 +661,22 @@ fun SettingsScreen(
             }
             Spacer(Modifier.height(10.dp))
             Text(
-                text = "Your pocket command center for a headless cloud setup: the GCP VM runs Tailscale, the Zero-PC hub, an Android release builder and fullstack web hosting. NVIDIA Build plus keyless free models (Kilo Gateway, Free.ai) and optional free providers (OpenRouter, Gemini, Groq, Pollinations) handle AI inference, GitHub Actions builds the built-in Android APKs, and the VM serves your website at /site/. In Chat the built-in agent can run VM commands, inspect your GitHub repos, commit code, trigger builds, create and deploy new Android/fullstack apps with APK links, and manage GCP instances — the Cloud tab gives you VM start/stop/reset controls too.",
+                text = "Open-source, self-hosted command center for a headless cloud PC: the GCP VM runs Tailscale, the Zero-PC hub, an Android release builder and fullstack web hosting. NVIDIA Build plus keyless free models (Kilo Gateway, Free.ai) and optional free providers (OpenRouter, Gemini, Groq, Pollinations) handle AI inference. Chat runs a background agent that can run VM commands, inspect/delete GitHub repos, commit code, build and fix Android apps, create and deploy fullstack apps with APK links, and manage GCP instances. The Shell tab is your VM terminal over Tailscale; the Studio tab builds websites conversationally; the Cloud tab starts/stops/resets VMs.",
                 style = MaterialTheme.typography.bodySmall,
                 color = hc.onSurfaceVariant,
             )
             Spacer(Modifier.height(10.dp))
-            AboutLink("zero-pc-app — this app's source & releases", "https://github.com/$owner/zero-pc-app", onOpenUrl)
-            AboutLink("zero-pc-hub — FastAPI orchestrator", "https://github.com/$owner/zero-pc-hub", onOpenUrl)
-            AboutLink("web-dashboard — live site source", "https://github.com/$owner/web-dashboard", onOpenUrl)
-            AboutLink("target-android-app — PoojaMic builds", "https://github.com/$owner/target-android-app", onOpenUrl)
+            AboutLink("zero-pc-app — source, releases & license", AppViewModel.PROJECT_HOME, onOpenUrl)
+            AboutLink("Privacy policy", AppViewModel.PROJECT_HOME + "/blob/main/PRIVACY.md", onOpenUrl)
+            AboutLink("Architecture & Play Store notes", AppViewModel.PROJECT_HOME + "/blob/main/docs/ARCHITECTURE.md", onOpenUrl)
+            if (owner.isNotBlank()) {
+                AboutLink("zero-pc-hub — FastAPI orchestrator (yours)", "https://github.com/$owner/zero-pc-hub", onOpenUrl)
+                AboutLink("web-dashboard — live site source (yours)", "https://github.com/$owner/web-dashboard", onOpenUrl)
+                AboutLink("target-android-app — PoojaMic builds (yours)", "https://github.com/$owner/target-android-app", onOpenUrl)
+            }
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "APK updates are signed with a private release key (never the public debug key), so Play Protect trusts the signing identity and new builds install straight over the old version. Tailscale must stay connected on this phone to reach the hub.",
+                text = "APK updates are signed with a private release key (never the public debug key), so Play Protect trusts the signing identity and new builds install straight over the old version. Tailscale must stay connected on this phone to reach the hub. MIT licensed.",
                 style = MaterialTheme.typography.bodySmall,
                 color = hc.onSurfaceVariant.copy(alpha = 0.85f),
             )

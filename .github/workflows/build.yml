@@ -76,23 +76,27 @@ jobs:
           tr -d '\r' < gradlew > gradlew.tmp && mv gradlew.tmp gradlew
           chmod +x gradlew
 
-      - name: Build Release APK
+      - name: Build Release APK and Play Store AAB
         env:
           RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: ./gradlew assembleRelease --no-daemon --stacktrace
+        run: ./gradlew assembleRelease bundleRelease --no-daemon --stacktrace -Pzeropc.defaultHubUrl="${{ vars.ZEROPC_DEFAULT_HUB_URL }}"
 
       - name: Verify signed release APK
         id: verify
         run: |
           APK=app/build/outputs/apk/release/app-release.apk
+          AAB=app/build/outputs/bundle/release/app-release.aab
+          test -f "$AAB" || { echo "::error::Release AAB was not produced"; exit 1; }
           SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           APKSIGNER=$(find "$SDK/build-tools" -type f -name apksigner | sort -V | tail -1)
           echo "Using $APKSIGNER"
           "$APKSIGNER" verify --verbose --print-certs "$APK"
           HASH=$(sha256sum "$APK" | cut -d' ' -f1)
+          AAB_HASH=$(sha256sum "$AAB" | cut -d' ' -f1)
           echo "sha256=$HASH" >> "$GITHUB_OUTPUT"
+          echo "aab_sha256=$AAB_HASH" >> "$GITHUB_OUTPUT"
 
       - name: Upload APK to Release
         uses: softprops/action-gh-release@v2
@@ -111,5 +115,9 @@ jobs:
             version_name: ${{ steps.appver.outputs.name }}
             sha256: ${{ steps.verify.outputs.sha256 }}
             signing: release keystore (not debug)
-          files: app/build/outputs/apk/release/app-release.apk
+            aab_sha256: ${{ steps.verify.outputs.aab_sha256 }}
+            play_store: app-release.aab is the upload bundle for Google Play
+          files: |
+            app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/bundle/release/app-release.aab
           make_latest: true

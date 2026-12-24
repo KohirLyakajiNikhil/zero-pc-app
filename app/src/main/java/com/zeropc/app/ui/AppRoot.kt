@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
@@ -84,6 +85,8 @@ fun AppRoot(vm: AppViewModel) {
     val showAllModels by vm.showAllModels.collectAsStateWithLifecycle()
     val messages by vm.messages.collectAsStateWithLifecycle()
     val chatBusy by vm.chatBusy.collectAsStateWithLifecycle()
+    val chatActivity by vm.chatActivity.collectAsStateWithLifecycle()
+    val chatLiveSteps by vm.chatLiveSteps.collectAsStateWithLifecycle()
     val githubStatus by vm.githubStatus.collectAsStateWithLifecycle()
     val statusLoading by vm.statusLoading.collectAsStateWithLifecycle()
     val statusError by vm.statusError.collectAsStateWithLifecycle()
@@ -99,7 +102,8 @@ fun AppRoot(vm: AppViewModel) {
     val configMessageError by vm.configMessageError.collectAsStateWithLifecycle()
     val themeMode by vm.themeMode.collectAsStateWithLifecycle()
 
-    var tab by rememberSaveable { mutableStateOf(0) }
+    // First run without a configured hub opens Settings so setup is obvious.
+    var tab by rememberSaveable { mutableStateOf(if (hubUrl.isBlank()) 5 else 0) }
 
     val dark = isDarkColors()
     SideEffect {
@@ -128,6 +132,7 @@ fun AppRoot(vm: AppViewModel) {
             TabItem("Chat", Icons.Rounded.ChatBubbleOutline),
             TabItem("Build", Icons.Rounded.Build),
             TabItem("Studio", Icons.Rounded.AutoAwesome),
+            TabItem("Shell", Icons.Rounded.Code),
             TabItem("Cloud", Icons.Rounded.Cloud),
             TabItem("Settings", Icons.Rounded.Tune),
         )
@@ -151,8 +156,9 @@ fun AppRoot(vm: AppViewModel) {
             ) {
                 ZeroTopBar(
                     connection = connection,
-                    onRetry = { vm.refreshAll() },
-                    onSettings = { tab = 4 },
+                    hasHubUrl = hubUrl.isNotBlank(),
+                    onRetry = { if (hubUrl.isBlank()) tab = 5 else vm.refreshAll() },
+                    onSettings = { tab = 5 },
                 )
                 AnimatedContent(
                     targetState = tab,
@@ -174,6 +180,8 @@ fun AppRoot(vm: AppViewModel) {
                             showAllModels = showAllModels,
                             messages = messages,
                             chatBusy = chatBusy,
+                            chatActivity = chatActivity,
+                            chatLiveSteps = chatLiveSteps,
                             onOpenUrl = openUrl,
                         )
                         1 -> BuildScreen(
@@ -201,7 +209,11 @@ fun AppRoot(vm: AppViewModel) {
                             messageError = studioMessageError,
                             onOpenUrl = openUrl,
                         )
-                        3 -> CloudScreen(
+                        3 -> TerminalScreen(
+                            vm = vm,
+                            connection = connection,
+                        )
+                        4 -> CloudScreen(
                             vm = vm,
                             connection = connection,
                         )
@@ -227,6 +239,7 @@ fun AppRoot(vm: AppViewModel) {
 @Composable
 private fun ZeroTopBar(
     connection: ConnectionInfo,
+    hasHubUrl: Boolean,
     onRetry: () -> Unit,
     onSettings: () -> Unit,
 ) {
@@ -264,7 +277,7 @@ private fun ZeroTopBar(
                     }
                     ConnState.OFFLINE -> {
                         dotColor = ErrorColor
-                        label = "Hub offline · tap to retry"
+                        label = if (hasHubUrl) "Hub offline · tap to retry" else "No hub set · open Settings"
                     }
                 }
                 Box(
@@ -325,8 +338,9 @@ private fun ZeroNavBar(
                 label = {
                     Text(
                         text = item.label,
-                        fontSize = 11.sp,
+                        fontSize = 10.sp,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
                     )
                 },
                 colors = NavigationBarItemDefaults.colors(

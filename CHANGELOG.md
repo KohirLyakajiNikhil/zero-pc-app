@@ -5,6 +5,30 @@ Every released version has a section here. CI copies the matching section into
 the `latest-dev` GitHub release body, and the hub returns it from
 `/api/app/update` so the app can show "What's new" before you update.
 
+## [1.7.0] - 2026-12-24
+
+### New
+- **Shell tab — VM terminal in your pocket** — an SSH-style terminal that runs commands on your hub VM over Tailscale via the hub (`POST /api/terminal/run`). The shell session keeps its working directory between commands, remembers the session across app restarts, supports `sudo`, shows exit code / duration / cwd for each command, lets you select and copy output, and offers one-tap quick commands (`pwd`, `df -h`, `free -h`, `uptime`, `tailscale status`, `docker ps`, hub log, systemd status). Secret files (`.env`, keys, tokens) are blocked by the hub and output is redacted.
+- **Keep working while the agent works** — chat now runs agent tasks in the background on the hub (hub v3.7+). You can send extra instructions while the agent is still running: they are delivered straight to the agent and applied before it finishes. If the app is closed and reopened mid-task, it reconnects to the running job.
+- **Live agent progress** — the chat typing bubble shows the current step and the latest actions (✓ / ✗) as the agent works, instead of only a spinner.
+- **Agent can list and delete repos** — new `list_repos` (every GitHub repo under your account, annotated built-in / custom / can-delete) and `delete_project` (permanently deletes a named custom project/repo, its hub entry, VM workspace, release keystore and web service; built-in Zero-PC repos are protected) tools.
+
+### Improved
+- **Chat-driven Android builds now finish and self-repair** — the hub's `get_project_build` waits for the build result and returns compile errors, so the agent fixes the exact failing line, rebuilds, and only replies when the signed APK link is ready (20 agent steps / 36 tool calls).
+- **More reliable Android projects** — the Android template uses wildcard Compose imports, and the agent gets a larger tool result budget.
+- **No more chat timeouts on long tasks** — chat uses the hub's async job API and polls for progress, so slow models and multi-step builds no longer hit the app's request timeout. On older hubs without async jobs, chat falls back to the blocking endpoint automatically.
+
+### Battery & privacy
+- **No background battery drain** — the app has no background services, wakelocks, push SDKs, analytics or ads. Every polling loop (chat job progress, build status, Cloud VM transitions, GCP actions, project builds, model ping) now pauses completely while the app is in the background and resumes instantly when you return; on-screen Build/Cloud polls are cancelled when you switch away or lock the phone.
+- Android cloud backup is disabled so chat history and settings stay on your device.
+- Settings has a new **Battery & privacy** card explaining exactly what runs and when.
+
+### Open source & Play Store readiness
+- **MIT licensed open source** with `LICENSE`, `PRIVACY.md` (Play Store privacy policy), `CONTRIBUTING.md`, `SECURITY.md` and `docs/ARCHITECTURE.md`.
+- **No personal defaults baked into source** — the default hub URL is injected at build time (`-Pzeropc.defaultHubUrl`, CI uses the `ZEROPC_DEFAULT_HUB_URL` repository variable). Self-built open-source builds start with a first-run setup that opens Settings for your own hub URL; secrets stay on your VM in `.env`, never in the app.
+- **CI builds a signed Android App Bundle** (`app-release.aab`) for Google Play alongside the release APK on every push.
+- Settings → About now links to the source, privacy policy and architecture notes, and shows hub/owner repo links from your own hub config.
+
 ## [1.6.0] - 2026-12-22
 
 ### New

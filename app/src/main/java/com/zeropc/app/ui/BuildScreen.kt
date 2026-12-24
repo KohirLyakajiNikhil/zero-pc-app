@@ -93,6 +93,7 @@ fun BuildScreen(
     val projectMessage by vm.projectMessage.collectAsStateWithLifecycle()
     val projectMessageError by vm.projectMessageError.collectAsStateWithLifecycle()
 
+    val isResumed by rememberIsResumed()
     LaunchedEffect(connection.state) {
         if (connection.state == ConnState.ONLINE) {
             vm.refreshStatus(silent = true)
@@ -101,8 +102,9 @@ fun BuildScreen(
     }
     val active = listOfNotNull(status?.app, status?.web, status?.controller)
         .any { it.status == "queued" || it.status == "in_progress" }
-    LaunchedEffect(active, connection.state) {
-        if (connection.state == ConnState.ONLINE && active) {
+    // Poll only while this screen is visible in the foreground — no background wakeups.
+    LaunchedEffect(active, connection.state, isResumed) {
+        if (connection.state == ConnState.ONLINE && active && isResumed) {
             while (isActive) {
                 delay(5000)
                 vm.refreshStatus(silent = true)
@@ -110,8 +112,8 @@ fun BuildScreen(
         }
     }
     val projectBuilding = projects.any { it.build?.running == true }
-    LaunchedEffect(projectBuilding, connection.state) {
-        if (connection.state == ConnState.ONLINE && projectBuilding) {
+    LaunchedEffect(projectBuilding, connection.state, isResumed) {
+        if (connection.state == ConnState.ONLINE && projectBuilding && isResumed) {
             while (isActive) {
                 delay(4000)
                 vm.refreshProjects(silent = true)
@@ -231,7 +233,7 @@ fun BuildScreen(
         }
 
         val canAct = connection.state == ConnState.ONLINE && actionBusy.isEmpty()
-        val owner = status?.owner?.ifEmpty { "KohirLyakajiNikhil" } ?: "KohirLyakajiNikhil"
+        val owner = status?.owner.orEmpty().ifEmpty { "your GitHub account" }
 
         // 1 — PoojaMic APK
         val appRelease = status?.appRelease
