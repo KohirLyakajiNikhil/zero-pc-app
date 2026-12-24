@@ -461,6 +461,7 @@ private fun TableCell(
         2 -> Alignment.CenterEnd
         else -> Alignment.CenterStart
     }
+    val rendered: AnnotatedString = if (text.isBlank()) AnnotatedString(" ") else inlineMarkdown(text, textColor)
     Box(
         modifier = Modifier
             .width(width)
@@ -468,7 +469,7 @@ private fun TableCell(
         contentAlignment = boxAlign,
     ) {
         Text(
-            text = if (text.isBlank()) " " else inlineMarkdown(text, textColor),
+            text = rendered,
             color = if (header) accent else textColor,
             fontSize = 12.5.sp,
             lineHeight = 17.5.sp,
